@@ -1,0 +1,14 @@
+# personal settings (contain local folder paths)
+settings.json
+
+# Python
+__pycache__/
+*.pyc
+
+# Windows shortcut (points to a local Python install)
+*.lnk
+
+# files the tool creates next to libraries / downloads
+*.merge_tmp
+_library_backups/
+_merger_edits.json

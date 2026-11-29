@@ -485,6 +485,27 @@ def mpn_changed(an, e):
     return e.mpn.strip().upper() != (an.mpn or "").strip().upper()
 
 
+VAULT_FIELDS = (b"VaultGUID", b"ItemGUID", b"RevisionGUID", b"SymbolVaultGUID", b"SymbolItemGUID",
+                b"SymbolRevisionGUID", b"VaultHRID")
+
+
+def detach_vault(records):
+    """cut the link to Altium's content vault so the part belongs to the library it is in
+    (Properties > Source then shows that library, and Altium never 'updates' it back from the vault)"""
+    recs = [[k, t] for k, t in records]
+    t = recs[0][1]
+    for k in VAULT_FIELDS:
+        t = del_field(t, k)
+    recs[0][1] = set_field(t, b"SourceLibraryName", "*")
+    return recs
+
+
+def is_vault_linked(records):
+    t = records[0][1]
+    return any(_get(t, k) not in (None, b"") for k in VAULT_FIELDS) or _get(t, b"SourceLibraryName") not in (
+        None, b"", b"*")
+
+
 def apply_edit(records, an, e):
     """returns new record list with the edit applied"""
     recs = [[k, t] for k, t in records]
@@ -497,12 +518,7 @@ def apply_edit(records, an, e):
     t = set_field(t, b"ComponentDescription", desc)
     if _get(t, b"DesignItemId") is not None:
         t = set_field(t, b"DesignItemId", e.libref)
-    if changed_mpn:
-        for k in (b"VaultGUID", b"ItemGUID", b"RevisionGUID", b"SymbolVaultGUID", b"SymbolItemGUID",
-                  b"SymbolRevisionGUID", b"VaultHRID"):
-            t = del_field(t, k)
-        t = set_field(t, b"SourceLibraryName", "*")
-    recs[0][1] = t
+    recs[0][1] = t  # vault link: removed for every merged part by detach_vault()
 
     # rating values
     targets = {}

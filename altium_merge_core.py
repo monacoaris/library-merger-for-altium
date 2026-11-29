@@ -802,6 +802,7 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
         recs = src.sch.comp_records(it.libref)
         if it.edit and it.analysis:
             recs = pe.apply_edit(recs, it.analysis, it.edit)
+        recs = pe.detach_vault(recs)  # always: Source = this library, never the content vault
         if it.keep and it.keep != KEEP_ALL:
             recs = strip_footprints(recs, it.keep)
             fps = [it.keep]

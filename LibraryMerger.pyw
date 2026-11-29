@@ -108,6 +108,10 @@ def set_app_icon(win):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
+        # the mouse wheel must never change a (closed) drop-down; the event goes on to the window,
+        # which scrolls the page instead. An opened drop-down list still scrolls normally.
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_class("TCombobox", ev, lambda e: None)
         self.title("Library Merger for Altium Designer")
         # fit the screen (with display scaling a laptop screen can be only ~720 units tall)
         sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
@@ -578,13 +582,15 @@ class EditDialog(tk.Toplevel):
 
         r = 2
         for label, var, extra in (("Manufacturer part number:", self.v_mpn, None),
-                                  ("Manufacturer:", self.v_mfr, None),
+                                  ("Manufacturer:", self.v_mfr, "mfr"),
                                   ("Name in library:", self.v_lib, "same"),
                                   ("Type:", self.v_type, "type"),
                                   ("Package:", self.v_pkg, None)):
             ttk.Label(f, text=label).grid(row=r, column=0, sticky="w", pady=2)
             if extra == "type":
                 w = ttk.Combobox(f, textvariable=var, values=TYPE_NAMES)
+            elif extra == "mfr":
+                w = ttk.Combobox(f, textvariable=var, values=pe.MFR_CHOICES)
             else:
                 w = ttk.Entry(f, textvariable=var)
             w.grid(row=r, column=1, columnspan=2, sticky="ew", padx=6)
@@ -717,7 +723,7 @@ class EditDialog(tk.Toplevel):
             self._cv.yview_moveto(0)
 
     def _wheel(self, e):
-        if self._vsb.winfo_ismapped() and not isinstance(e.widget, (tk.Text, ttk.Combobox)):
+        if self._vsb.winfo_ismapped() and not isinstance(e.widget, tk.Text):
             self._cv.yview_scroll(int(-e.delta / 120), "units")
 
     def _add_row(self, name, val):

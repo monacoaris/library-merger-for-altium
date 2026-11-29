@@ -93,14 +93,18 @@ def _rtype(t):
 PREFIX = {"p": 1e-12, "n": 1e-9, "u": 1e-6, "µ": 1e-6, "μ": 1e-6, "m": 1e-3, "": 1.0,
           "k": 1e3, "K": 1e3, "M": 1e6, "G": 1e9}
 KIND_UNIT = {"resistance": "Ω", "capacitance": "F", "inductance": "H", "voltage": "V", "zener_voltage": "V",
-             "current": "A", "power": "W", "tolerance": "%", "dielectric": "", "frequency": "Hz"}
+             "current": "A", "power": "W", "tolerance": "%", "dielectric": "", "frequency": "Hz",
+             "isolation_voltage": "V", "turns_ratio": ""}
 KIND_LABEL = {"resistance": "Resistance", "capacitance": "Capacitance", "inductance": "Inductance",
               "voltage": "Voltage", "zener_voltage": "Zener voltage", "current": "Current", "power": "Power",
-              "tolerance": "Tolerance", "dielectric": "Dielectric", "frequency": "Frequency"}
+              "tolerance": "Tolerance", "dielectric": "Dielectric", "frequency": "Frequency",
+              "isolation_voltage": "Isolation voltage", "turns_ratio": "Turns ratio"}
 ADDABLE = [("Voltage Rating", "voltage"), ("Current Rating", "current"), ("Power Rating", "power"),
            ("Resistance", "resistance"), ("Capacitance", "capacitance"), ("Inductance", "inductance"),
            ("Tolerance", "tolerance"), ("Zener Voltage", "zener_voltage"), ("Dielectric", "dielectric"),
-           ("Frequency", "frequency")]
+           ("Frequency", "frequency"), ("Turns Ratio", "turns_ratio"), ("Isolation Voltage", "isolation_voltage"),
+           ("DC Resistance", "resistance")]
+TEXT_KINDS = ("dielectric", "turns_ratio")  # kept as typed, no unit maths
 
 
 def parse_value(s):
@@ -139,7 +143,7 @@ def format_value(val, unit, micro="µ"):
 def normalize(new_text, orig_text, kind):
     """turn user input into the same style as the original parameter"""
     new_text = (new_text or "").strip()
-    if not new_text or kind == "dielectric":
+    if not new_text or kind in TEXT_KINDS:
         return new_text
     if kind == "tolerance":
         m = re.match(r"^[±+]?\s*(\d+(?:[.,]\d+)?)\s*%?$", new_text)
@@ -148,6 +152,8 @@ def normalize(new_text, orig_text, kind):
     if pv is None:
         return new_text
     val, _, unit = pv
+    if not orig_text and unit:  # no original style to follow: keep the number as typed ("1500Vrms", "0.168Ω")
+        return re.sub(r"(?i)ohms?$", "Ω", re.sub(r"\s", "", new_text))
     po = parse_value(orig_text) if orig_text else None
     if not unit:
         unit = po[2] if po and po[2] else KIND_UNIT.get(kind, "")
@@ -159,7 +165,7 @@ def normalize(new_text, orig_text, kind):
 def same_value(a, b, kind):
     if a.strip().lower() == b.strip().lower():
         return True
-    if kind in ("dielectric",):
+    if kind in TEXT_KINDS:
         return False
     pa, pb = parse_value(a.replace("%", "")), parse_value(b.replace("%", ""))
     if not pa or not pb:
@@ -175,6 +181,10 @@ def classify_param(name, text):
                             "package", "case", "pin count", "configuration", "manufacturer")):
         if "temperature coefficient" not in n:
             return None
+    if "turns ratio" in n or n == "ratio":
+        return "turns_ratio"
+    if ("isolation" in n or "insulation" in n or "hipot" in n) and "voltage" in n:
+        return "isolation_voltage"
     if "zener" in n and "voltage" in n:
         return "zener_voltage"
     if "tolerance" in n:
@@ -204,10 +214,11 @@ def classify_param(name, text):
     return None
 
 
-TYPES = [("Zener Diode", r"zener"), ("TVS Diode", r"\btvs\b|transient voltage"), ("Schottky Diode", r"schottky"),
-         ("LED", r"\bled\b"), ("Diode", r"diode|rectifier"), ("MOSFET", r"mosfet"),
+TYPES = [("Zener Diode", r"zener"), ("TVS Diode", r"\btvs\b|transient voltage"),
+         ("Schottky Diode", r"schottky|\bsky\.? rect"),
+         ("LED", r"\bled\b"), ("Diode", r"diode|rectifier|\brect\b"), ("MOSFET", r"mosfet"),
          ("Transistor", r"transistor|\bbjt\b|\bigbt\b"), ("Resistor", r"resistor"), ("Capacitor", r"capacitor"),
-         ("Inductor", r"inductor"), ("Ferrite Bead", r"ferrite"), ("Crystal", r"crystal|resonator"),
+         ("Transformer", r"transformer"), ("Inductor", r"inductor"), ("Ferrite Bead", r"ferrite"), ("Crystal", r"crystal|resonator"),
          ("Fuse", r"\bfuse\b"), ("Connector", r"connector|header|terminal block"),
          ("Voltage Regulator", r"regulator|\bldo\b"), ("Op-Amp", r"op.?amp|operational amplifier"),
          ("MPPT Controller", r"mppt"), ("Gate Driver", r"gate driver"), ("Microcontroller", r"microcontroller|\bmcu\b")]
@@ -220,15 +231,128 @@ TYPE_KINDS = {
     "Zener Diode": ["zener_voltage", "power", "tolerance"],
     "TVS Diode": ["voltage", "power"],
     "MOSFET": ["voltage", "current", "resistance"],
+    "Transformer": ["turns_ratio", "inductance", "resistance", "isolation_voltage", "current", "power", "frequency"],
 }
 DEFAULT_KINDS = ["zener_voltage", "resistance", "capacitance", "inductance", "voltage", "current", "power",
-                 "tolerance", "dielectric", "frequency"]
+                 "tolerance", "dielectric", "frequency", "turns_ratio", "isolation_voltage"]
+# offered in the Manufacturer drop-down (free text is still allowed); "" = none
+MFR_CHOICES = ["", "Analog Devices", "Coilcraft", "EPC", "Hoelzle", "Huber+Suhner", "Infineon Technologies", "NXP",
+               "Onsemi", "Phoenix Contact", "STMicroelectronics", "TDK", "TE Connectivity", "Vishay",
+               "Würth Elektronik"]
+MFR_ALIASES = {"infineon": "Infineon Technologies", "würth": "Würth Elektronik", "wurth": "Würth Elektronik",
+               "wurth elektronik": "Würth Elektronik", "onsemi": "Onsemi", "on semiconductor": "Onsemi",
+               "st microelectronics": "STMicroelectronics", "huber suhner": "Huber+Suhner", "hölzle": "Hoelzle",
+               "efficient power conversion": "EPC", "nxp semiconductors": "NXP"}
 MANUFACTURERS = ["Vishay", "Texas Instruments", "Analog Devices", "Murata", "Yageo", "Samsung", "TDK", "KEMET",
                  "Nexperia", "onsemi", "ON Semiconductor", "Infineon", "STMicroelectronics", "Microchip", "Rohm",
                  "ROHM", "Panasonic", "Bourns", "Diodes Incorporated", "Littelfuse", "Würth", "Wurth", "KYOCERA AVX",
                  "AVX", "Toshiba", "Renesas", "NXP", "Maxim", "Coilcraft", "Taiyo Yuden", "Molex", "TE Connectivity",
                  "Amphenol", "JST", "Wolfspeed", "Alpha & Omega", "Monolithic Power", "Richtek", "Eaton",
-                 "Susumu", "Stackpole", "Walsin", "Kingbright", "Lite-On", "Torex", "Allegro", "Silicon Labs"]
+                 "Susumu", "Stackpole", "Walsin", "Kingbright", "Lite-On", "Torex", "Allegro", "Silicon Labs",
+                 "Hoelzle", "Hölzle", "Huber+Suhner", "Huber Suhner", "Phoenix Contact", "Würth Elektronik",
+                 "Wurth Elektronik", "Infineon Technologies", "Efficient Power Conversion", "EPC"]
+
+
+def canonical_manufacturer(name):
+    """map spellings of the standard manufacturers onto the drop-down spelling"""
+    n = (name or "").strip()
+    low = n.lower()
+    for c in MFR_CHOICES:
+        if c and c.lower() == low:
+            return c
+    return MFR_ALIASES.get(low, n)
+
+
+def find_manufacturer(text):
+    low = (text or "").lower()
+    for m in sorted(set(MANUFACTURERS + [c for c in MFR_CHOICES if c]), key=len, reverse=True):
+        if re.search(r"(?<![\w+])" + re.escape(m.lower()) + r"(?![\w+])", low):
+            return canonical_manufacturer(m)
+    return ""
+
+
+# ---------------------------------------------------------------- values written only in the description
+_PFX = r"([pnuµμmkKMGUNP]?)"
+_UNIT = r"(Vrms|VRMS|Vac|VAC|Vdc|VDC|V|A|W|Ω|Ohms?|OHMS?|ohms?|F|H|Hz|HZ|%)(?![A-Za-z])"
+_NUM = r"(\d+(?:[.,]\d+)?)"
+_PAIR_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?:\s?" + _NUM + r"\s?" + _PFX + _UNIT)  # 0.168:0.168Ohm
+_VAL_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?" + _PFX + _UNIT)                        # 150V, 3A
+_RATIO_RX = re.compile(r"(?<![\w.:])(\d+(?:\.\d+)?)\s?:\s?(\d+(?:\.\d+)?)(?![\w.:])")      # 1:1
+_PKG_RX = re.compile(r"(?<![\w-])(SOD-?\d{2,3}[A-Z]{0,2}|SOT-?\d{2,3}(?:-\d{1,2})?|SM[ABCFP]|DO-?\d{2,3}[A-Z]{0,2}|"
+                     r"TO-?\d{2,3}[A-Z]{0,2}|(?:[TVUW]?QFN|[TVUW]?DFN|SOIC|[HT]?SSOP|MSOP|[LT]?QFP|BGA|[WVU]?SON|"
+                     r"PowerPAK|D2PAK|DPAK)(?:-?\d{1,3})?|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?![\w-])",
+                     re.I)
+
+
+def _unit_kind(unit, type_):
+    u = unit.lower()
+    if u.startswith("v"):
+        if type_ == "Transformer" and u in ("vrms", "vac"):
+            return "isolation_voltage"
+        return "zener_voltage" if type_ == "Zener Diode" else "voltage"
+    if u.startswith("ohm") or u == "ω":
+        return "resistance"
+    return {"a": "current", "w": "power", "f": "capacitance", "h": "inductance", "hz": "frequency",
+            "%": "tolerance"}[u]
+
+
+def _clean_value(num, pfx, unit):
+    """'150','M','A' -> '150mA' (catalogue text is often all caps)"""
+    num = num.replace(",", ".")
+    if pfx in ("U", "N", "P"):
+        pfx = pfx.lower()
+    if pfx == "M" and unit.upper() in ("A", "W", "V"):
+        pfx = "m"
+    u = unit.lower()
+    if u.startswith("ohm"):
+        unit = "Ω"
+    elif u == "hz":
+        unit = "Hz"
+    elif u in ("vrms", "vac", "vdc"):
+        unit = "V" + u[1:]
+    return num + pfx + unit
+
+
+def description_ratings(desc, type_, have_kinds=()):
+    """ratings that are only written in the description, as [[name, kind, value], ...];
+    kinds already present as parameters are skipped"""
+    names = {k: n for n, k in reversed(ADDABLE)}
+    names["resistance"] = "DC Resistance" if type_ in ("Transformer", "Inductor") else "Resistance"
+    have = set(have_kinds)
+    out = []
+    text = desc or ""
+
+    def add(name, kind, value):
+        if kind not in have:
+            have.add(kind)
+            out.append([name, kind, value])
+
+    for m in _PAIR_RX.finditer(text):  # primary : secondary
+        a, b, pfx, unit = m.groups()
+        kind = _unit_kind(unit, type_)
+        label = names.get(kind, KIND_LABEL[kind])
+        if float(a.replace(",", ".")) == float(b.replace(",", ".")):
+            add(label, kind, _clean_value(a, pfx, unit))
+        elif kind not in have:
+            have.add(kind)
+            out.append(["Primary " + label, kind, _clean_value(a, pfx, unit)])
+            out.append(["Secondary " + label, kind, _clean_value(b, pfx, unit)])
+    text = _PAIR_RX.sub(" ", text)
+    if type_ == "Transformer":
+        m = _RATIO_RX.search(text)
+        if m:
+            add("Turns Ratio", "turns_ratio", "%s:%s" % m.groups())
+    text = _RATIO_RX.sub(" ", text)
+    for m in _VAL_RX.finditer(text):
+        num, pfx, unit = m.groups()
+        kind = _unit_kind(unit, type_)
+        add(names.get(kind, KIND_LABEL[kind]), kind, _clean_value(num, pfx, unit))
+    return out
+
+
+def description_package(desc):
+    m = _PKG_RX.search(desc or "")
+    return m.group(1).upper() if m else ""
 MPN_NAMES = ("manufacturer part number", "manufacturer part number 1", "mpn", "part number", "mfr part number")
 MFR_NAMES = ("manufacturer", "manufacturer 1", "mfr", "manufacturer name")
 PKG_NAMES = ("case/package", "package", "package / case", "case", "case code", "package type", "package/case")
@@ -262,11 +386,12 @@ class Analysis:
         if not self.mpn:
             c = self.comment
             self.mpn = c if c and c != "*" and not c.startswith("=") else libref
-        self.manufacturer = next((p[n] for n in MFR_NAMES if p.get(n) not in (None, "", "*")), "")
+        self.manufacturer = canonical_manufacturer(
+            next((p[n] for n in MFR_NAMES if p.get(n) not in (None, "", "*")), ""))
         if not self.manufacturer:
-            hay = self.desc.lower()
-            self.manufacturer = next((m for m in MANUFACTURERS if m.lower() in hay), "")
-        self.package = next((p[n] for n in PKG_NAMES if p.get(n) not in (None, "", "*")), "")
+            self.manufacturer = find_manufacturer(self.desc)
+        self.package = (next((p[n] for n in PKG_NAMES if p.get(n) not in (None, "", "*")), "")
+                        or description_package(self.desc))
         hay = (self.desc + " " + " ".join(n for _, n, _ in self.params)).lower()
         self.type = next((t for t, rx in TYPES if re.search(rx, hay)), "")
         if not self.type:
@@ -283,6 +408,8 @@ class Analysis:
                 row = Row(kind, v)
                 self.rows.append(row)
             row.names.append(n)
+        # values only written in the description (e.g. "1:1, 0.168:0.168Ohm, 1500Vrms") -> suggested ratings
+        self.desc_ratings = description_ratings(self.desc, self.type, {r.kind for r in self.rows})
 
 
 # ---------------------------------------------------------------- the edit
@@ -294,7 +421,7 @@ class PartEdit:
         self.type = an.type
         self.package = an.package
         self.values = {}          # row index -> new value text
-        self.added = []           # [name, kind, value]
+        self.added = [list(x) for x in an.desc_ratings]  # [name, kind, value]; pre-filled from description
         self.comment = None       # None = automatic
         self.description = None   # None = automatic
         self.touched = False      # user edited -> saved to _merger_edits.json

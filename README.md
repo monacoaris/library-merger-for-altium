@@ -40,6 +40,9 @@ This tool does all of that in one click, and refuses to write anything it cannot
   vault links of the substitute are removed so they don't point to the wrong part.
 - Change **ratings**: voltage, current, power, resistance, capacitance, tolerance… Values are normalised
   (`33` → `33V`, `4k7` → `4.7kΩ`, `100n` → `100nF`).
+- **Ratings written only in the description are picked up** (e.g. `1:1, 0.168:0.168Ohm, 1500Vrms` on a
+  transformer, `3A, 150V` on a diode) and pre-filled as added ratings. The package is also taken from the
+  description when the part has no package parameter, and the manufacturer has a drop-down of the usual ones.
 - **Comment and description are rebuilt automatically**: name = MPN, description =
   `MPN, type, package, ratings, manufacturer`.
 - **Variants:** turn one download into several parts (e.g. the same Zener in 3 voltages).

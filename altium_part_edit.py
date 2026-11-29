@@ -221,8 +221,12 @@ TYPES = [("Zener Diode", r"zener"), ("TVS Diode", r"\btvs\b|transient voltage"),
          ("Transformer", r"transformer"), ("Inductor", r"inductor"), ("Ferrite Bead", r"ferrite"), ("Crystal", r"crystal|resonator"),
          ("Fuse", r"\bfuse\b"), ("Connector", r"connector|header|terminal block"),
          ("Voltage Regulator", r"regulator|\bldo\b"), ("Op-Amp", r"op.?amp|operational amplifier"),
-         ("MPPT Controller", r"mppt"), ("Gate Driver", r"gate driver"), ("Microcontroller", r"microcontroller|\bmcu\b")]
+         ("MPPT Controller", r"mppt"), ("Gate Driver", r"gate driver"), ("Microcontroller", r"microcontroller|\bmcu\b"),
+         ("IC", r"\bisolator\b|integrated circuit|\bic\b|transceiver|comparator|\bamplifier\b|converter|controller|"
+                r"\bdriver\b|sensor|\binterface\b|\bmultiplexer\b|\beeprom\b|\bmemory\b|\bpmic\b")]
 PASSIVE = {"Resistor", "Capacitor", "Inductor", "Ferrite Bead"}
+# integrated circuits: their downloaded symbol is kept and its pin numbers are hidden by default
+IC_TYPES = {"IC", "Voltage Regulator", "Op-Amp", "MPPT Controller", "Gate Driver", "Microcontroller"}
 TYPE_KINDS = {
     "Resistor": ["resistance", "tolerance", "power", "voltage"],
     "Capacitor": ["capacitance", "voltage", "tolerance", "dielectric"],
@@ -253,6 +257,10 @@ MANUFACTURERS = ["Vishay", "Texas Instruments", "Analog Devices", "Murata", "Yag
                  "Wurth Elektronik", "Infineon Technologies", "Efficient Power Conversion", "EPC"]
 
 
+# product-series names that give the manufacturer away when its name is not written anywhere
+MFR_SERIES = [(r"(?<![A-Za-z0-9])(WE|WPME|WR|WL|WA|WP|WCAP|WPMDH)-[A-Z0-9]", "Würth Elektronik")]
+
+
 def canonical_manufacturer(name):
     """map spellings of the standard manufacturers onto the drop-down spelling"""
     n = (name or "").strip()
@@ -268,6 +276,9 @@ def find_manufacturer(text):
     for m in sorted(set(MANUFACTURERS + [c for c in MFR_CHOICES if c]), key=len, reverse=True):
         if re.search(r"(?<![\w+])" + re.escape(m.lower()) + r"(?![\w+])", low):
             return canonical_manufacturer(m)
+    for rx, m in MFR_SERIES:
+        if re.search(rx, text or ""):
+            return m
     return ""
 
 
@@ -278,10 +289,10 @@ _NUM = r"(\d+(?:[.,]\d+)?)"
 _PAIR_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?:\s?" + _NUM + r"\s?" + _PFX + _UNIT)  # 0.168:0.168Ohm
 _VAL_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?" + _PFX + _UNIT)                        # 150V, 3A
 _RATIO_RX = re.compile(r"(?<![\w.:])(\d+(?:\.\d+)?)\s?:\s?(\d+(?:\.\d+)?)(?![\w.:])")      # 1:1
-_PKG_RX = re.compile(r"(?<![\w-])(SOD-?\d{2,3}[A-Z]{0,2}|SOT-?\d{2,3}(?:-\d{1,2})?|SM[ABCFP]|DO-?\d{2,3}[A-Z]{0,2}|"
-                     r"TO-?\d{2,3}[A-Z]{0,2}|(?:[TVUW]?QFN|[TVUW]?DFN|SOIC|[HT]?SSOP|MSOP|[LT]?QFP|BGA|[WVU]?SON|"
-                     r"PowerPAK|D2PAK|DPAK)(?:-?\d{1,3})?|0201|0402|0603|0805|1206|1210|1812|2010|2512)(?![\w-])",
-                     re.I)
+_PKG_RX = re.compile(r"(?<![A-Za-z0-9-])(SOD-?\d{2,3}[A-Z]{0,2}|SOT-?\d{2,3}(?:-\d{1,2})?|SM[ABCFP]|"
+                     r"DO-?\d{2,3}[A-Z]{0,2}|TO-?\d{2,3}[A-Z]{0,2}|(?:[TVUW]?QFN|[TVUW]?DFN|SOIC|[HT]?SSOP|MSOP|"
+                     r"[LT]?QFP|BGA|[WVU]?SON|PowerPAK|D2PAK|DPAK)(?:-?\d{1,3}(?:[A-Z]{1,3}(?![A-Za-z]))?)?|"
+                     r"0201|0402|0603|0805|1206|1210|1812|2010|2512)(?![A-Za-z0-9-])", re.I)  # SOIC-8NB, SOD-323
 
 
 def _unit_kind(unit, type_):
@@ -386,18 +397,25 @@ class Analysis:
         if not self.mpn:
             c = self.comment
             self.mpn = c if c and c != "*" and not c.startswith("=") else libref
+        self.footprints = [(get_field(t, b"ModelName") or "") for k, t in records
+                           if k == 0 and _rtype(t) == b"45" and (_get(t, b"ModelType") or b"").upper() == b"PCBLIB"]
+        self.n_pins = sum(1 for k, t in records if (k != 0 and t[:4] == b"\x02\x00\x00\x00") or
+                          (k == 0 and _rtype(t) == b"2"))
+        # the vault knows the manufacturer, the file often does not: look at description and footprint names
         self.manufacturer = canonical_manufacturer(
             next((p[n] for n in MFR_NAMES if p.get(n) not in (None, "", "*")), ""))
         if not self.manufacturer:
-            self.manufacturer = find_manufacturer(self.desc)
+            self.manufacturer = find_manufacturer(" ".join([self.desc] + self.footprints))
         self.package = (next((p[n] for n in PKG_NAMES if p.get(n) not in (None, "", "*")), "")
-                        or description_package(self.desc))
+                        or description_package(self.desc)
+                        or next((pk for pk in map(description_package, self.footprints) if pk), ""))
         hay = (self.desc + " " + " ".join(n for _, n, _ in self.params)).lower()
         self.type = next((t for t, rx in TYPES if re.search(rx, hay)), "")
         if not self.type:
             kinds = {classify_param(n, v) for _, n, v in self.params}
             self.type = ("Resistor" if "resistance" in kinds and "capacitance" not in kinds else
-                         "Capacitor" if "capacitance" in kinds else "Inductor" if "inductance" in kinds else "")
+                         "Capacitor" if "capacitance" in kinds else "Inductor" if "inductance" in kinds else
+                         "IC" if self.n_pins >= 5 else "")
         self.rows = []
         for _, n, v in self.params:
             kind = classify_param(n, v)
@@ -424,6 +442,7 @@ class PartEdit:
         self.added = [list(x) for x in an.desc_ratings]  # [name, kind, value]; pre-filled from description
         self.comment = None       # None = automatic
         self.description = None   # None = automatic
+        self.hide_pin_numbers = None  # None = automatic (hidden for ICs), True / False = your choice
         self.touched = False      # user edited -> saved to _merger_edits.json
 
     def to_dict(self):
@@ -437,6 +456,11 @@ class PartEdit:
                 v = {int(a): b for a, b in v.items()}
             setattr(e, k, v)
         return e
+
+
+def hides_pin_numbers(e):
+    """pin numbers hidden on a kept (downloaded) symbol?"""
+    return e.hide_pin_numbers if e.hide_pin_numbers is not None else e.type in IC_TYPES
 
 
 def new_value(an, e, i):

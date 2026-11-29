@@ -826,6 +826,9 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
                     "pad %s = %s" % (r[0], r[2]) for r in sp.rows)))
             else:
                 notes.append("symbol NOT swapped: " + sp.reason)
+        if swap_info is None and it.edit and pe.hides_pin_numbers(it.edit):
+            recs = sw.hide_pin_numbers(recs)  # downloaded IC symbol: names only, no numbers
+            notes.append("pin numbers hidden")
 
         # ---- fonts
         sfonts = {fid: tuple((f.get(k) or b"").upper() for k in sw.FONT_KEYS) for fid, f in ftab.items()}

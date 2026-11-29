@@ -17,7 +17,7 @@ SETTINGS = os.path.join(HERE, "settings.json")
 DEFAULT_TEMPLATES = next((p for p in (os.path.join(os.path.dirname(HERE), "GeneralSchLib.SchLib"),
                                       os.path.join(HERE, "symbols", "GeneralSchLib.SchLib")) if os.path.exists(p)), "")
 PREF_KEYS = list(core.PREF_LABELS)
-TYPE_NAMES = [t for t, _ in pe.TYPES] + ["IC"]
+TYPE_NAMES = [t for t, _ in pe.TYPES]
 ICON_ICO = os.path.join(HERE, "merger_icon.ico")
 ICON_PNG = os.path.join(HERE, "merger_icon_48.png")
 TIP_DELAY_MS = 3000
@@ -659,6 +659,18 @@ class EditDialog(tk.Toplevel):
             cbs["state"] = "disabled"
             ttk.Label(f, text="(set 'My symbol library' to enable)", foreground="gray").grid(row=r, column=3, sticky="w")
         r += 1
+        # pin numbers on a kept (downloaded) symbol: hidden for ICs unless you choose otherwise
+        self.v_hide = tk.BooleanVar(value=pe.hides_pin_numbers(e))
+        self._hide_user = e.hide_pin_numbers is not None
+
+        def _hide_clicked():
+            self._hide_user = True
+            self.refresh_view()
+        tip(ttk.Checkbutton(f, text="Hide pin numbers (only names shown; applies when the downloaded symbol is kept)",
+                            variable=self.v_hide, command=_hide_clicked),
+            "On by default for ICs. Your own template symbols are never changed.").grid(
+            row=r, column=1, columnspan=3, sticky="w", padx=6)
+        r += 1
         self.map_txt = tk.Text(f, height=6, width=88, font=("Consolas", 9), relief="flat", background="#f4f4f4")
         self.map_txt.grid(row=r, column=0, columnspan=4, sticky="ew", padx=2, pady=(2, 4))
         r += 1
@@ -766,6 +778,7 @@ class EditDialog(tk.Toplevel):
                    for vn, vv, _, _ in self.added if vn.get().strip() and vv.get().strip()]
         e.comment = None if self.v_cauto.get() else self.v_com.get()
         e.description = None if self.v_dauto.get() else self.v_des.get()
+        e.hide_pin_numbers = self.v_hide.get() if self._hide_user else None
         e.touched = True
         return e
 
@@ -773,6 +786,8 @@ class EditDialog(tk.Toplevel):
         if not hasattr(self, "warn"):
             return
         e = self.build()
+        if not self._hide_user and self.v_hide.get() != pe.hides_pin_numbers(e):
+            self.v_hide.set(pe.hides_pin_numbers(e))  # follows the type until you click it
         if self.v_same.get():
             if self.v_lib.get() != e.mpn:
                 self.v_lib.set(e.mpn)

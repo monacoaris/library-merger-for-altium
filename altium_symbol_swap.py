@@ -29,6 +29,7 @@ class Pin:
             p += 1 + 4
             _, p = _pstr(b, p)
             p += 2
+            self._flags_at = p
             self.flags = b[p]; p += 1
             self.length = struct.unpack_from("<h", b, p)[0]; p += 2
             self.x, self.y = struct.unpack_from("<hh", b, p); p += 4
@@ -62,6 +63,24 @@ def parse_pins(records):
         if is_pin(k, t):
             pins.append(Pin(i, len(pins), k, t))
     return pins
+
+
+PIN_DES_VISIBLE = 0x10   # pin flag: show the pin number (designator); 0x08 = show the pin name
+
+
+def hide_pin_numbers(records):
+    """hide the pin numbers of every pin (pin names stay as they are)"""
+    out = []
+    for k, t in records:
+        if is_pin(k, t):
+            if k == 0:
+                f = int(pe._get(t, b"PinConglomerate") or 0)
+                t = pe.set_field(t, b"PinConglomerate", str(f & ~PIN_DES_VISIBLE))
+            else:
+                at = Pin(0, 0, k, t)._flags_at
+                t = t[:at] + bytes([t[at] & ~PIN_DES_VISIBLE]) + t[at + 1:]
+        out.append([k, t])
+    return out
 
 
 def set_pin(kind, payload, des=None, name=None):

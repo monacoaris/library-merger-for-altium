@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="merger_icon.png" width="96" alt="Altium Library Merger icon">
+  <img src="merger_icon.png" width="96" alt="Library Merger icon">
 </p>
 
-<h1 align="center">Altium Library Merger</h1>
+<h1 align="center">Library Merger for Altium Designer</h1>
 
 <p align="center">
   Merge components downloaded from Altium's <b>Manufacturer Part Search</b> into your project's
@@ -83,8 +83,8 @@ pip install olefile
 ## Getting started
 
 1. Clone or download this repository.
-2. Start the tool with `Start Altium Library Merger.bat` or the `Altium Library Merger.lnk` shortcut, or run
-   `pythonw AltiumLibraryMerger.pyw`.
+2. Start the tool with `Start Library Merger.bat`, or run
+   `pythonw LibraryMerger.pyw`.
 3. Choose:
    - **Starting folder:** where your downloaded component zips are;
    - **Destination folder:** your project's library folder (pick the SchLib/PcbLib if there are several);
@@ -122,7 +122,7 @@ touches nothing else.
 
 | File | Role |
 |---|---|
-| `AltiumLibraryMerger.pyw` | Window (tkinter) |
+| `LibraryMerger.pyw` | Window (tkinter) |
 | `altium_merge_core.py` | Compound-file reader/writer, scan, footprint choice, merge, backup and verification |
 | `altium_part_edit.py` | Part number, ratings, comment and description editing |
 | `altium_symbol_swap.py` | Symbol templates, pin-function mapping and pin ↔ pad checks |
@@ -141,3 +141,7 @@ touches nothing else.
 
 Not affiliated with or endorsed by Altium. "Altium" and "Altium Designer" are trademarks of their owners.
 Use at your own risk and keep your libraries under version control.
+
+## License
+
+[MIT](LICENSE) © 2026 Aris Monaco

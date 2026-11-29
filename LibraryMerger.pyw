@@ -1,4 +1,4 @@
-"""Altium Library Merger - GUI.
+"""Library Merger for Altium Designer - GUI.
 Pick a starting folder (downloaded component zips or .SchLib/.PcbLib pairs) and a
 destination folder (your project's libraries), scan, edit parts / choose footprints, merge.
 """
@@ -106,7 +106,7 @@ def set_app_icon(win):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("Altium Library Merger")
+        self.title("Library Merger for Altium Designer")
         # fit the screen (with display scaling a laptop screen can be only ~720 units tall)
         sw_, sh_ = self.winfo_screenwidth(), self.winfo_screenheight()
         W, H = min(1280, sw_ - 20), min(780, sh_ - 80)
@@ -137,9 +137,9 @@ class App(tk.Tk):
             tk.Label(hdr, image=self._logo, bg="#183470").pack(side="left", padx=(12, 8), pady=8)
         except tk.TclError:
             pass
-        tk.Label(hdr, text="Altium Library Merger", fg="white", bg="#183470",
+        tk.Label(hdr, text="Library Merger", fg="white", bg="#183470",
                  font=("Segoe UI", 16, "bold")).pack(side="left", pady=8)
-        tk.Label(hdr, text="downloaded parts  →  your project libraries", fg="#b8cbe8", bg="#183470",
+        tk.Label(hdr, text="for Altium Designer   ·   downloaded parts  →  your project libraries", fg="#b8cbe8", bg="#183470",
                  font=("Segoe UI", 10)).pack(side="left", padx=14, pady=(14, 8))
         tip(tk.Label(hdr, text=" ? ", fg="white", bg="#2b4c92", font=("Segoe UI", 10, "bold"), cursor="question_arrow"),
             "How to use:\n1. Choose the starting folder (downloaded zips) and the destination folder (your libraries).\n"
@@ -295,10 +295,10 @@ class App(tk.Tk):
     def open_backups(self):
         d = self.backup_dir()
         if not self.v_src.get().strip() and not self.v_bak.get().strip():
-            messagebox.showinfo("Altium Library Merger", "Choose the starting folder first.")
+            messagebox.showinfo("Library Merger", "Choose the starting folder first.")
             return
         if not os.path.isdir(d):
-            messagebox.showinfo("Altium Library Merger", "No backups yet - one is taken automatically before "
+            messagebox.showinfo("Library Merger", "No backups yet - one is taken automatically before "
                                 "every merge, in:\n\n" + d)
             return
         os.startfile(d)
@@ -369,7 +369,7 @@ class App(tk.Tk):
         if self.tlib is None:
             self._load_tlib(log=True)
         if self.tlib is None:
-            messagebox.showinfo("Altium Library Merger", "Choose your symbol library and tick 'swap ...' first.")
+            messagebox.showinfo("Library Merger", "Choose your symbol library and tick 'swap ...' first.")
             return
         TemplatesDialog(self)
 
@@ -377,7 +377,7 @@ class App(tk.Tk):
         try:
             _, sp, pp = self._paths()
         except Exception as e:  # noqa
-            messagebox.showerror("Altium Library Merger", str(e))
+            messagebox.showerror("Library Merger", str(e))
             return
         self.say("")
         try:
@@ -498,7 +498,7 @@ class App(tk.Tk):
     def add_variant(self):
         n, it = self._selected()
         if it is None or it.analysis is None:
-            messagebox.showinfo("Altium Library Merger", "Select a part first.")
+            messagebox.showinfo("Library Merger", "Select a part first.")
             return
         group = [x for x in self.items if x.src is it.src and x.libref == it.libref]
         v = it.variant_copy(max(x.variant for x in group) + 1)
@@ -514,7 +514,7 @@ class App(tk.Tk):
     def remove_variant(self):
         n, it = self._selected()
         if it is None or not it.variant:
-            messagebox.showinfo("Altium Library Merger", "Select a variant row (the original download can't be removed).")
+            messagebox.showinfo("Library Merger", "Select a variant row (the original download can't be removed).")
             return
         self.items.remove(it)
         group = [x for x in self.items if x.src is it.src and x.libref == it.libref]
@@ -526,10 +526,10 @@ class App(tk.Tk):
     def edit_selected(self, iid=None):
         n, it = self._selected(iid)
         if it is None:
-            messagebox.showinfo("Altium Library Merger", "Select a part first.")
+            messagebox.showinfo("Library Merger", "Select a part first.")
             return
         if it.analysis is None:
-            messagebox.showerror("Altium Library Merger", "This part could not be analysed.")
+            messagebox.showerror("Library Merger", "This part could not be analysed.")
             return
         EditDialog(self, it)
 
@@ -974,7 +974,7 @@ def _scan(self):
     try:
         src, sp, pp = self._paths()
     except Exception as e:  # noqa
-        messagebox.showerror("Altium Library Merger", str(e))
+        messagebox.showerror("Library Merger", str(e))
         return
     self._save()
     self.log.delete("1.0", "end")
@@ -1011,10 +1011,10 @@ def _merge(self):
     try:
         src, sp, pp = self._paths()
     except Exception as e:  # noqa
-        messagebox.showerror("Altium Library Merger", str(e))
+        messagebox.showerror("Library Merger", str(e))
         return
     if src != self.scanned_src:
-        messagebox.showerror("Altium Library Merger", "The starting folder changed - scan again first.")
+        messagebox.showerror("Library Merger", "The starting folder changed - scan again first.")
         return
     new = [i for i in self.items if i.status == "new"]
     if not new:
@@ -1024,7 +1024,7 @@ def _merge(self):
     if pending:
         names = sorted({i.swap.template for i in pending})
         ans = messagebox.askyesnocancel(
-            "Altium Library Merger",
+            "Library Merger",
             "%d part(s) could use your symbol(s) %s, but their pin functions are not confirmed yet:\n\n%s\n\n"
             "Yes = open 'Symbol templates...' now to confirm (then merge again)\n"
             "No = merge anyway with the DOWNLOADED symbols\nCancel = do nothing" % (
@@ -1038,7 +1038,7 @@ def _merge(self):
     lines = "\n".join("  • %s%s" % (i.new_libref, ("   [symbol: %s]" % i.swap.template) if i.swap and i.swap.ok
                                     else "   [downloaded symbol]") for i in new[:15]) + (
         "\n  ..." if len(new) > 15 else "")
-    if not messagebox.askokcancel("Altium Library Merger",
+    if not messagebox.askokcancel("Library Merger",
                                   "Add %d component(s):\n%s\n\nto\n%s\n%s ?\n\nThe current libraries are backed up first.\n"
                                   "Make sure they are closed in Altium." % (len(new), lines, sp, pp)):
         return
@@ -1047,7 +1047,7 @@ def _merge(self):
             with open(p, "r+b"):
                 pass
         except OSError:
-            messagebox.showerror("Altium Library Merger", "Cannot write %s - is it open/locked?" % p)
+            messagebox.showerror("Library Merger", "Cannot write %s - is it open/locked?" % p)
             return
     self._save()
     bak = self.backup_dir()
@@ -1086,7 +1086,7 @@ App.merge = _merge
 if __name__ == "__main__":
     try:    # own taskbar icon instead of the Python one
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("AltiumLibraryMerger.App")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LibraryMerger.App")
     except Exception:  # noqa
         pass
     App().mainloop()

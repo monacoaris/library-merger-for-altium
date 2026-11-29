@@ -88,7 +88,8 @@ pip install olefile
 3. Choose:
    - **Starting folder:** where your downloaded component zips are;
    - **Destination folder:** your project's library folder (pick the SchLib/PcbLib if there are several);
-   - optionally **My symbol library:** your preferred symbols;
+   - optionally **My symbol library:** your preferred symbols. An example library is included and used by
+     default (`symbols/GeneralSchLib.SchLib`);
    - **Footprint to keep:** MFG, IPC A, B or C.
 4. **① Scan.** Check the table and double-click a part to edit it.
 5. **Close the libraries in Altium**, then **② Merge**.
@@ -99,6 +100,10 @@ pip install olefile
 > it afterwards.
 
 ### Preparing your symbol library
+
+The repo includes an example library, [`symbols/GeneralSchLib.SchLib`](symbols/GeneralSchLib.SchLib), with 13
+common symbols: diode, Zener, Schottky, TVS, resistor, capacitor, polarized capacitor, inductor, N/P-MOSFET,
+op-amp, sense resistor and transformer. Use it as is, edit it in Altium, or point the tool at your own library.
 
 Name the pins of your symbols by function so they are recognised automatically:
 
@@ -126,6 +131,7 @@ touches nothing else.
 | `altium_merge_core.py` | Compound-file reader/writer, scan, footprint choice, merge, backup and verification |
 | `altium_part_edit.py` | Part number, ratings, comment and description editing |
 | `altium_symbol_swap.py` | Symbol templates, pin-function mapping and pin ↔ pad checks |
+| `symbols/GeneralSchLib.SchLib` | Example symbol library (pins already named by function) |
 | `merger_icon.ico/.png` | App icon |
 
 ## Limitations

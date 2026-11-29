@@ -13,7 +13,9 @@ import altium_symbol_swap as sw  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
-DEFAULT_TEMPLATES = os.path.join(os.path.dirname(HERE), "GeneralSchLib.SchLib")
+# default symbol library: one next to the tool folder (your own) wins, else the example shipped in symbols/
+DEFAULT_TEMPLATES = next((p for p in (os.path.join(os.path.dirname(HERE), "GeneralSchLib.SchLib"),
+                                      os.path.join(HERE, "symbols", "GeneralSchLib.SchLib")) if os.path.exists(p)), "")
 PREF_KEYS = list(core.PREF_LABELS)
 TYPE_NAMES = [t for t, _ in pe.TYPES] + ["IC"]
 ICON_ICO = os.path.join(HERE, "merger_icon.ico")
@@ -124,7 +126,7 @@ class App(tk.Tk):
         self.v_bak = tk.StringVar(value=s.get("backup", ""))
         self.v_pref = tk.StringVar(value=core.PREF_LABELS.get(s.get("pref", "MFG"), core.PREF_LABELS["MFG"]))
         self.v_auto = tk.BooleanVar(value=s.get("auto_clean", True))
-        self.v_tpl = tk.StringVar(value=s.get("templates", DEFAULT_TEMPLATES if os.path.exists(DEFAULT_TEMPLATES) else ""))
+        self.v_tpl = tk.StringVar(value=s.get("templates", DEFAULT_TEMPLATES))
         self.v_swap = tk.BooleanVar(value=s.get("use_templates", True))
 
         set_app_icon(self)

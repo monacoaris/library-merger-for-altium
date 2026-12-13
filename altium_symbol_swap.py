@@ -83,6 +83,49 @@ def hide_pin_numbers(records):
     return out
 
 
+# IC body style (as in the Altium Manufacturer Part Search ICs): dark-red border, light-yellow solid fill,
+# smallest border width (no LineWidth field)
+IC_BORDER_COLOR = "128"
+IC_FILL_COLOR = "11599871"
+
+
+def style_ic_body(records):
+    """give every body rectangle (plain and rounded) the standard IC border, fill and smallest line width"""
+    out = []
+    for k, t in records:
+        if k == 0 and pe._rtype(t) in (b"14", b"10"):
+            t = pe.del_field(t, b"LineWidth")
+            t = pe.set_field(t, b"Color", IC_BORDER_COLOR)
+            t = pe.set_field(t, b"AreaColor", IC_FILL_COLOR)
+            t = pe.set_field(t, b"IsSolid", "T")
+            t = pe.del_field(t, b"Transparent")
+        out.append([k, t])
+    return out
+
+
+# IC pins: every pin 200 mil long and electrical type Passive
+IC_PIN_LENGTH = 20        # in 10-mil units (Altium's DXP unit) = 200 mil
+PIN_ELECTRICAL_PASSIVE = 4
+
+
+def style_ic_pins(records):
+    """set every pin to 200 mil length and electrical type Passive. The pin keeps its body end
+    (Location); only the outer (connection) end moves."""
+    out = []
+    for k, t in records:
+        if is_pin(k, t):
+            if k == 0:
+                t = pe.set_field(t, b"PinLength", str(IC_PIN_LENGTH))
+                t = pe.del_field(t, b"PinLength_Frac")
+                t = pe.set_field(t, b"Electrical", str(PIN_ELECTRICAL_PASSIVE))
+            else:
+                at = Pin(0, 0, k, t)._flags_at       # electrical byte right before flags, length right after
+                t = (t[:at - 1] + bytes([PIN_ELECTRICAL_PASSIVE]) + t[at:at + 1] +
+                     struct.pack("<h", IC_PIN_LENGTH) + t[at + 3:])
+        out.append([k, t])
+    return out
+
+
 def set_pin(kind, payload, des=None, name=None):
     if kind == 0:
         if des is not None:

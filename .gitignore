@@ -12,3 +12,8 @@ __pycache__/
 *.merge_tmp
 _library_backups/
 _merger_edits.json
+
+# hand-over from a second start (Altium toolbar button)
+.altium_request
+# written by the tool with local paths (see README: Starting it from Altium)
+altium/LibraryMerger.pas

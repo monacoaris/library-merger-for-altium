@@ -9,6 +9,8 @@ import olefile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import altium_part_edit as pe  # noqa: E402
 import altium_symbol_swap as sw  # noqa: E402
+import altium_layers as lay  # noqa: E402
+import altium_step as stp  # noqa: E402
 
 # =====================================================================
 # Compound file (CFB v3) reading / writing
@@ -301,7 +303,11 @@ class SchLib:
         return [(fget(self.header, b"LibRef%d" % i) or b"").decode("cp1252") for i in range(self.count())]
 
     def storage_of(self, libref):
-        return self.section_keys.get(libref, libref)
+        if libref in self.section_keys or libref in self.tree:
+            return self.section_keys.get(libref, libref)
+        # Altium can drop the SectionKeys stream when it saves; it then finds 'A/B' stored as 'A_B'
+        alt = BAD_STORAGE_CHARS.sub("_", libref)[:31]
+        return alt if isinstance(self.tree.get(alt), dict) else libref
 
     def comp_records(self, libref):
         st = self.tree.get(self.storage_of(libref))
@@ -457,8 +463,10 @@ def safe_storage_name(name, tree):
 # Sources
 # =====================================================================
 class Source:
-    def __init__(self, label, sch_bytes, pcb_bytes):
+    def __init__(self, label, sch_bytes, pcb_bytes, path=None, kind=None, sch_member=None, pcb_member=None):
         self.label = label
+        # where it came from: kind 'zip' (path = the zip, members = names inside) or 'loose' (path = the SchLib)
+        self.path, self.kind, self.sch_member, self.pcb_member = path, kind, sch_member, pcb_member
         self.sch = SchLib(read_tree(sch_bytes))
         self.pcb = PcbLib(read_tree(pcb_bytes)) if pcb_bytes is not None else None
 
@@ -492,7 +500,7 @@ def find_sources(source_dir, exclude_paths=(), log=print):
                         log("  ! %s: no .SchLib inside (IntLib-only zips are not supported) - skipped" % fn)
                     for s, p in pairs:
                         label = fn if len(pairs) == 1 else "%s / %s" % (fn, os.path.basename(s))
-                        sources.append(Source(label, z.read(s), z.read(p) if p else None))
+                        sources.append(Source(label, z.read(s), z.read(p) if p else None, full, "zip", s, p))
             except Exception as e:  # noqa
                 log("  ! %s: could not read (%s) - skipped" % (fn, e))
     loose = {fn: fn for fn in entries if os.path.isfile(os.path.join(source_dir, fn))
@@ -506,7 +514,7 @@ def find_sources(source_dir, exclude_paths=(), log=print):
             if p:
                 with open(os.path.join(source_dir, p), "rb") as f:
                     pb = f.read()
-            sources.append(Source(s, sb, pb))
+            sources.append(Source(s, sb, pb, os.path.join(source_dir, s), "loose", s, p))
         except Exception as e:  # noqa
             log("  ! %s: could not read (%s) - skipped" % (s, e))
     return sources
@@ -527,6 +535,7 @@ class Item:
         self.analysis = None
         self.symbol = None        # None = automatic, "" = keep downloaded, else template name
         self.swap = None          # altium_symbol_swap.SwapPlan
+        self.dest_ref = None      # duplicate: the part in the destination library it matches
         if records:
             try:
                 self.analysis = pe.Analysis(records, libref)
@@ -713,16 +722,19 @@ def recheck(items, dsch):
         if it.status == "error":
             continue
         name, keys = it.identity()
-        dup = None
+        dup, it.dest_ref = None, None
         if name in seen_refs:
-            dup = "same name '%s'" % seen_refs[name]
+            dup, ref = "same name '%s'" % seen_refs[name], seen_refs[name]
         else:
             for k in sorted(keys):
                 if k in seen_keys:
-                    dup = "same %s (as '%s')" % ("part number" if k.startswith("PN=") else "Nexar id", seen_keys[k])
+                    dup, ref = "same %s (as '%s')" % ("part number" if k.startswith("PN=") else "Nexar id",
+                                                       seen_keys[k]), seen_keys[k]
                     break
         if dup:
             it.status, it.reason = "duplicate", "already in library: " + dup
+            # only a part that is really in the destination file (not an earlier row of this scan)
+            it.dest_ref = ref if ref.upper() in dsch.seen_refs else None
             continue
         it.status, it.reason = "new", ""
         seen_refs[name] = it.new_libref
@@ -776,7 +788,7 @@ def _merge_layers(dpcb, spcb, notes):
                     pass
 
 
-def apply(items, dsch, dpcb, log=print, tlib=None):
+def apply(items, dsch, dpcb, log=print, tlib=None, std=None):
     """mutates dsch/dpcb trees; returns (n_components_added, n_footprints_added, n_models_added)"""
     added_c = added_f = added_m = 0
     sk_changed = False
@@ -793,6 +805,7 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
     model_count = len(dmodels)
     toc_add = []
     layers_done = set()
+    steps_cache = {}
 
     for it in items:
         if it.status != "new":
@@ -829,6 +842,11 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
         if swap_info is None and it.edit and pe.hides_pin_numbers(it.edit):
             recs = sw.hide_pin_numbers(recs)  # downloaded IC symbol: names only, no numbers
             notes.append("pin numbers hidden")
+        if swap_info is None and it.edit and it.edit.type in pe.IC_TYPES:
+            recs = sw.style_ic_body(recs)     # same border colour, fill and smallest border for every IC
+            notes.append("IC body style")
+            recs = sw.style_ic_pins(recs)     # every pin 200 mil long, electrical type Passive
+            notes.append("IC pins 200 mil, passive")
 
         # ---- fonts
         sfonts = {fid: tuple((f.get(k) or b"").upper() for k in sw.FONT_KEYS) for fid, f in ftab.items()}
@@ -920,6 +938,10 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
                     notes.append("footprint %s skipped (long name / name clash)" % fp)
                     continue
                 dpcb.tree[name] = src.pcb.tree[name]
+                if std is not None:     # mechanical layers -> your board's layers of the same kind
+                    _, txt = lay.remap_into(dpcb, name, lay.kv_of(src.pcb.hdr), std)
+                    if txt:
+                        notes.append("layers: " + txt)
                 dpcb.name_entries.append(entry)
                 dest_fp_upper.add(u)
                 if u in src_toc:
@@ -939,6 +961,23 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
                     model_count += 1
                     dmodel_ids.add(mid)
                     added_m += 1
+                # no 3D body in the footprint, but the download has a separate STEP file -> embed it
+                if not stp.has_body(dpcb.tree[name]):
+                    if id(src) not in steps_cache:
+                        steps_cache[id(src)] = stp.steps_of(src)
+                    steps = steps_cache[id(src)]
+                    pick = stp.pick_step(steps, name, (it.libref, real_name)) if steps else None
+                    if pick:
+                        try:
+                            assert len(dpcb.models()) == model_count
+                            notes.append(stp.embed(dpcb, name, pick, steps[pick], stp.mech_3d(std)))
+                            model_count += 1
+                            added_m += 1
+                        except (ValueError, AssertionError) as e:
+                            notes.append("3D model %s not embedded: %s" % (pick, e or "model table"))
+                    elif steps:
+                        notes.append("no 3D body; %d STEP files in the download, none named like the footprint"
+                                     % len(steps))
                 if id(src) not in layers_done:
                     layers_done.add(id(src))
                     # embedded fonts
@@ -947,7 +986,8 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
                     if sf and len(sf) > 4 and (not df or len(df) <= 4):
                         lib["EmbeddedFonts"] = sf
                         notes.append("embedded fonts copied")
-                    _merge_layers(dpcb, src.pcb, notes)
+                    if std is None:
+                        _merge_layers(dpcb, src.pcb, notes)
         log("  + %s  [%s]  footprint: %s%s" % (real_name, it.src.label, ", ".join(fps) or "-",
                                                 ("  (" + "; ".join(notes) + ")") if notes else ""))
 
@@ -965,6 +1005,14 @@ def apply(items, dsch, dpcb, log=print, tlib=None):
     dsch.header = header
 
     # ---- finalize PcbLib
+    # the header is switched to the board's layers only once every footprint follows them ('Fix layers'):
+    # switching it earlier would make the old footprints' layers unreadable for Fix layers
+    if std is not None and added_f:
+        if lay.header_matches(dpcb, std):
+            lay.apply_standard_header(dpcb, std)
+        else:
+            log("  >>> The new footprints use your board's layers; the older ones in this library don't yet - "
+                "click 'Fix layers...' once.")
     lib["Data"] = dpcb.hdr + struct.pack("<I", len(dpcb.name_entries)) + b"".join(dpcb.name_entries)
     if toc_add:
         toc = lib.setdefault("ComponentParamsTOC", {"Header": struct.pack("<I", 1)})

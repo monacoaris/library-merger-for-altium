@@ -10,6 +10,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import altium_merge_core as core  # noqa: E402
 import altium_part_edit as pe  # noqa: E402
 import altium_symbol_swap as sw  # noqa: E402
+import altium_fetch as fx  # noqa: E402
+import altium_delete as dl  # noqa: E402
+import altium_layers as lay
+import altium_step as stp
+import altium_launch as la  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SETTINGS = os.path.join(HERE, "settings.json")
@@ -21,6 +26,7 @@ TYPE_NAMES = [t for t, _ in pe.TYPES]
 ICON_ICO = os.path.join(HERE, "merger_icon.ico")
 ICON_PNG = os.path.join(HERE, "merger_icon_48.png")
 TIP_DELAY_MS = 3000
+WATCH_MS = 2000     # how often the Downloads folder is checked
 
 
 class Tip:
@@ -132,6 +138,16 @@ class App(tk.Tk):
         self.v_auto = tk.BooleanVar(value=s.get("auto_clean", True))
         self.v_tpl = tk.StringVar(value=s.get("templates", DEFAULT_TEMPLATES))
         self.v_swap = tk.BooleanVar(value=s.get("use_templates", True))
+        self.v_dl = tk.StringVar(value=s.get("downloads", "") or fx.downloads_folder())
+        self.v_watch = tk.BooleanVar(value=s.get("watch_downloads", True))
+        self.v_mpn = tk.StringVar()
+        self.v_board = tk.StringVar(value=s.get("board", ""))
+        self.v_layers = tk.BooleanVar(value=s.get("fix_layers", True))
+        self._std_cache = (None, None)
+        order = [p for p in s.get("providers", fx.DEFAULT_ORDER) if p in fx.PROVIDERS]
+        self.providers = order or list(fx.DEFAULT_ORDER)
+        self._next_provider = 0       # index in self.providers of the next one to try for this MPN
+        self._watcher, self._scan_job = None, None
 
         set_app_icon(self)
 
@@ -154,50 +170,80 @@ class App(tk.Tk):
             "afterwards WITHOUT saving.\n\nHold the mouse on any button for 3 seconds to see what it does.").pack(
             side="right", padx=12)
 
-        frm = ttk.Frame(self, padding=10)
-        frm.pack(fill="both", expand=True)
+        # ---- two tabs: Main (find, steps, parts, log) and Settings (folders, libraries, options)
+        self.nb = ttk.Notebook(self)
+        self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
+        frm = ttk.Frame(self.nb, padding=10)
+        sf = ttk.Frame(self.nb, padding=14)
+        self.nb.add(frm, text="  Main  ")
+        self.nb.add(sf, text="  Settings  ")
+        self.tab_settings = sf
         frm.columnconfigure(1, weight=1)
+        sf.columnconfigure(1, weight=1)
+        bold = ("Segoe UI", 9, "bold")
 
-        def row(r, label, var, cmd, tiptext):
-            ttk.Label(frm, text=label, font=("Segoe UI", 9, "bold")).grid(row=r, column=0, sticky="w", pady=3)
-            tip(ttk.Entry(frm, textvariable=var), tiptext).grid(row=r, column=1, sticky="ew", padx=6)
-            tip(ttk.Button(frm, text="Browse...", command=cmd), tiptext).grid(row=r, column=2, sticky="ew")
+        # ======================= Settings tab
+        def section(r, text):
+            ttk.Label(sf, text=text, font=("Segoe UI", 10, "bold"), foreground="#183470").grid(
+                row=r, column=0, columnspan=3, sticky="w", pady=(14 if r else 0, 4))
 
-        row(0, "Starting folder (downloads):", self.v_src, lambda: self._browse(self.v_src),
-            "The folder with the downloaded component zips (or .SchLib/.PcbLib pairs) from Manufacturer Part "
-            "Search. Only the top level of the folder is read.")
-        row(1, "Destination folder (libraries):", self.v_dst, self._browse_dest,
-            "Your project's library folder. The SchLib and PcbLib found there are listed below; the new parts "
-            "are added to them.")
+        def path_row(r, label, var, cmd, tiptext):
+            ttk.Label(sf, text=label, font=bold).grid(row=r, column=0, sticky="w", pady=4, padx=(0, 10))
+            tip(ttk.Entry(sf, textvariable=var), tiptext).grid(row=r, column=1, sticky="ew", padx=6)
+            tip(ttk.Button(sf, text="Browse...", command=cmd), tiptext).grid(row=r, column=2, sticky="ew")
 
-        libs = ttk.Frame(frm)
-        libs.grid(row=2, column=1, sticky="ew", padx=6, pady=3)
-        ttk.Label(frm, text="Destination libraries:").grid(row=2, column=0, sticky="w")
+        def option(r, widget):
+            widget.grid(row=r, column=1, columnspan=2, sticky="w", padx=6, pady=(0, 4))
+
+        section(0, "Folders")
+        path_row(1, "Starting folder (downloads):", self.v_src, lambda: self._browse(self.v_src),
+                 "The folder with the downloaded component zips (or .SchLib/.PcbLib pairs) from Manufacturer Part "
+                 "Search. Only the top level of the folder is read.")
+        path_row(2, "Downloads folder:", self.v_dl, self._browse_dl,
+                 "The folder your browser saves downloads to.")
+        option(3, tip(ttk.Checkbutton(sf, text="Auto-import: move new part zips to the starting folder and scan",
+                                      variable=self.v_watch, command=self._toggle_watch),
+                      "While this window is open, every new zip in the Downloads folder is checked. If it has an "
+                      "Altium symbol AND footprint (.SchLib + .PcbLib) it is moved into the starting folder and "
+                      "scanned. If something is missing it stays in Downloads and the log tells you to try the next "
+                      "provider. Other zips are never touched."))
+
+        section(4, "Destination")
+        path_row(5, "Destination folder (libraries):", self.v_dst, self._browse_dest,
+                 "Your project's library folder. The SchLib and PcbLib found there are listed below; the new parts "
+                 "are added to them.")
+        ttk.Label(sf, text="Destination libraries:", font=bold).grid(row=6, column=0, sticky="w", pady=4)
+        libs = ttk.Frame(sf)
+        libs.grid(row=6, column=1, columnspan=2, sticky="ew", padx=6, pady=4)
         ttk.Label(libs, text="SchLib").pack(side="left")
-        self.cb_sch = tip(ttk.Combobox(libs, textvariable=self.v_sch, state="readonly", width=38),
+        self.cb_sch = tip(ttk.Combobox(libs, textvariable=self.v_sch, state="readonly", width=40),
                           "The schematic library the new symbols are added to.")
-        self.cb_sch.pack(side="left", padx=(4, 16))
+        self.cb_sch.pack(side="left", padx=(4, 20))
         ttk.Label(libs, text="PcbLib").pack(side="left")
-        self.cb_pcb = tip(ttk.Combobox(libs, textvariable=self.v_pcb, state="readonly", width=38),
+        self.cb_pcb = tip(ttk.Combobox(libs, textvariable=self.v_pcb, state="readonly", width=40),
                           "The footprint library the new footprints (and their 3D models) are added to.")
         self.cb_pcb.pack(side="left", padx=4)
+        path_row(7, "Board (layer standard):", self.v_board, self._browse_board,
+                 "Your board (.PcbDoc). Its mechanical layers are the standard: footprint outlines, designators, "
+                 "3D bodies, courtyards and center marks are moved to the board's layer of that kind. Found "
+                 "automatically in the project of the destination folder.")
+        option(8, tip(ttk.Checkbutton(sf, text="Use the board's layers for every merged footprint",
+                                      variable=self.v_layers, command=self._save),
+                      "Move the mechanical layers of every merged footprint to your board's layers (assembly "
+                      "drawing -> Component Outline, .Designator -> Designator, 3D body -> 3D Body, courtyard -> "
+                      "Courtyard...), outline/courtyard lines 0.1 mm."))
 
-        ttk.Label(frm, text="My symbol library:").grid(row=5, column=0, sticky="w", pady=3)
-        tf = ttk.Frame(frm)
-        tf.grid(row=5, column=1, sticky="ew", padx=6)
-        tf.columnconfigure(0, weight=1)
+        section(9, "Parts")
         tpl_tip = "Your library of preferred symbols (GeneralSchLib.SchLib)."
-        tip(ttk.Entry(tf, textvariable=self.v_tpl), tpl_tip).grid(row=0, column=0, sticky="ew")
-        tip(ttk.Checkbutton(tf, text="swap downloaded symbols to mine (pins mapped by function, pads checked)",
-                            variable=self.v_swap, command=self._toggle_swap),
-            "Replace each downloaded symbol by your own symbol of the same type. Pins are mapped by FUNCTION "
-            "(anode, cathode, gate, +, -...), never by number, and every pad link is checked. If none of your "
-            "symbols fits, the downloaded symbol is kept.").grid(row=0, column=1, padx=(8, 0))
-        tip(ttk.Button(frm, text="Browse...", command=self._browse_tpl), tpl_tip).grid(row=5, column=2, sticky="ew")
-
-        ttk.Label(frm, text="Footprint to keep:").grid(row=6, column=0, sticky="w", pady=(8, 3))
-        pf = ttk.Frame(frm)
-        pf.grid(row=6, column=1, columnspan=2, sticky="w", padx=6, pady=(8, 3))
+        path_row(10, "My symbol library:", self.v_tpl, self._browse_tpl, tpl_tip)
+        option(11, tip(ttk.Checkbutton(sf, text="Swap downloaded symbols to mine (pins mapped by function, pads "
+                                                "checked)", variable=self.v_swap, command=self._toggle_swap),
+                       "Replace each downloaded symbol by your own symbol of the same type. Pins are mapped by "
+                       "FUNCTION (anode, cathode, gate, +, -...), never by number, and every pad link is checked. If "
+                       "none of your symbols fits, the downloaded symbol is kept."))
+        ttk.Label(sf, text="Footprint to keep:", font=bold).grid(row=12, column=0, sticky="w", pady=4)
+        pf = ttk.Frame(sf)
+        pf.grid(row=12, column=1, columnspan=2, sticky="w", padx=6, pady=4)
         cb = tip(ttk.Combobox(pf, textvariable=self.v_pref, state="readonly", width=30,
                               values=[core.PREF_LABELS[k] for k in PREF_KEYS]),
                  "Which footprint to keep when a download contains several variants: MFG = the manufacturer's "
@@ -205,26 +251,76 @@ class App(tk.Tk):
                  "Can be changed per part in Edit part.")
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self._apply_pref())
-        ttk.Label(pf, text="  when a part has several (falls back MFG > B > A > C)", foreground="gray").pack(side="left")
-        tip(ttk.Checkbutton(pf, text="Auto-clean: part number as name + description pattern",
-                            variable=self.v_auto, command=self._toggle_auto),
-            "Name each part after its manufacturer part number and write the description as "
-            "'MPN, type, package, ratings, manufacturer'.").pack(side="left", padx=(24, 0))
+        ttk.Label(pf, text="  when a part has several (falls back MFG > B > A > C)", foreground="gray").pack(
+            side="left")
+        option(13, tip(ttk.Checkbutton(sf, text="Auto-clean: part number as name, description pattern, "
+                                                "parameters as in ace_shared_library",
+                                       variable=self.v_auto, command=self._toggle_auto),
+                       "Name each part after its manufacturer part number, write the description as "
+                       "'MPN, type, package, ratings, manufacturer' and keep only Comment, MPN, Manufacturer, "
+                       "Value, Package and the ratings."))
+
+        # ======================= Main tab
+        # ---- find a part online: opens the provider's search in your browser (where you are logged in)
+        ttk.Label(frm, text="Find part (MPN):", font=bold).grid(row=0, column=0, sticky="w", pady=(0, 3))
+        ff = ttk.Frame(frm)
+        ff.grid(row=0, column=1, columnspan=2, sticky="ew", padx=6, pady=(0, 3))
+        ff.columnconfigure(0, weight=1)
+        e_mpn = tip(ttk.Entry(ff, textvariable=self.v_mpn),
+                    "Type a manufacturer part number and press Enter: the first provider's search opens in your "
+                    "browser. Download the Altium files there; with 'Auto-import' on, the zip is moved into the "
+                    "starting folder and scanned automatically.")
+        e_mpn.grid(row=0, column=0, sticky="ew")
+        e_mpn.bind("<Return>", lambda e: self.find_part())
+        self.v_mpn.trace_add("write", lambda *a: self._reset_provider())
+        self.b_find = tip(ttk.Button(ff, text="Search " + self.providers[0], command=self.find_part),
+                          "Open the search for this part number at the first provider in your list.")
+        self.b_find.grid(row=0, column=1, padx=(6, 2))
+        self.b_next = tip(ttk.Button(ff, text="Next provider ›", command=self.find_next),
+                          "The first provider has no symbol or footprint for this part? Open the search at the "
+                          "next provider in the list (%s)." % " › ".join(self.providers))
+        self.b_next.grid(row=0, column=2, padx=2)
+        pl = ttk.Frame(ff)
+        pl.grid(row=0, column=3, padx=(10, 0))
+        ttk.Label(pl, text="or:", foreground="gray").pack(side="left")
+        for p in self.providers:
+            tip(ttk.Button(pl, text=p, width=len(p) + 1, command=lambda p=p: self.find_part(p)),
+                "Search this part number at %s." % p).pack(side="left", padx=1)
+
+        # where parts come from / go to (set in the Settings tab)
+        self.lbl_where = tk.Label(frm, anchor="w", justify="left", fg="#5a6570", cursor="hand2",
+                                  font=("Segoe UI", 9))
+        self.lbl_where.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        self.lbl_where.bind("<Button-1>", lambda e: self.nb.select(self.tab_settings))
+        tip(self.lbl_where, "Click to change these in the Settings tab.")
+        for v in (self.v_src, self.v_dst, self.v_sch, self.v_pcb, self.v_board, self.v_layers):
+            v.trace_add("write", lambda *a: self.after_idle(self._show_where))
 
         # ---- main steps (big) + secondary tools (small)
         bf = ttk.Frame(frm)
-        bf.grid(row=7, column=0, columnspan=3, sticky="ew", pady=(12, 8))
+        bf.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(10, 8))
+
+        def arrow():
+            tk.Label(bf, text="›", font=("Segoe UI", 18), fg="#9aa5b1").pack(side="left", padx=6)
         self.b_scan = tip(BigButton(bf, "①  Scan", self.scan, "#1f6feb", "#1758c4"),
                           "Read the starting folder and list every component found. Parts already in the "
                           "destination library are marked and skipped. Nothing is written.")
         self.b_scan.pack(side="left")
-        tk.Label(bf, text="›", font=("Segoe UI", 18), fg="#9aa5b1").pack(side="left", padx=6)
+        arrow()
         self.b_edit = tip(BigButton(bf, "✎  Edit part...", self.edit_selected, "#d97a1e", "#b8630f"),
                           "Change the selected part before merging: exact manufacturer part number, ratings "
                           "(voltage, current, power, resistance, capacitance), footprint and symbol. Comment and "
                           "description update automatically. Double-clicking a row does the same.")
         self.b_edit.pack(side="left")
-        tk.Label(bf, text="›", font=("Segoe UI", 18), fg="#9aa5b1").pack(side="left", padx=6)
+        arrow()
+        self.b_lay = tip(BigButton(bf, "▦  Fix layers...", self.fix_layers, "#7048c8", "#5a37a8"),
+                         "Bring every footprint ALREADY in the destination PcbLib to your board's standard: "
+                         "mechanical layers moved to the board's layers, the library gets the board's layer names "
+                         "and kinds, lines next to 3D bodies removed, outline/courtyard lines 0.1 mm, courtyards "
+                         "closer than 0.2 mm to the pads flagged. You see the full list of changes first; a backup "
+                         "is taken. (New parts get all this when they are merged.)")
+        self.b_lay.pack(side="left")
+        arrow()
         self.b_merge = tip(BigButton(bf, "②  Merge into libraries", self.merge, "#1e8a3c", "#166b2e",
                                      state="disabled"),
                            "Add all NEW parts to the destination SchLib/PcbLib. The libraries are backed up "
@@ -232,37 +328,42 @@ class App(tk.Tk):
                            "anything is wrong the backup is put back automatically.")
         self.b_merge.pack(side="left")
 
-        small = ttk.Frame(bf)
-        small.pack(side="left", padx=(18, 0))
+        small = ttk.Frame(frm)        # secondary tools: one row under the steps
+        small.grid(row=3, column=0, columnspan=3, sticky="w", pady=(0, 8))
         self.b_var = tip(ttk.Button(small, text="Duplicate as variant", command=self.add_variant),
                          "Make a second copy of the selected download (e.g. the same diode with another "
                          "voltage) and edit it separately.")
         self.b_var.grid(row=0, column=0, padx=2, pady=1, sticky="ew")
         self.b_rmv = tip(ttk.Button(small, text="Remove variant", command=self.remove_variant),
                          "Delete the selected variant copy. The original download stays.")
-        self.b_rmv.grid(row=1, column=0, padx=2, pady=1, sticky="ew")
+        self.b_rmv.grid(row=0, column=1, padx=2, pady=1, sticky="ew")
         self.b_tpls = tip(ttk.Button(small, text="Symbol templates...", command=self.open_templates),
                           "Show the pin function (anode, cathode, gate, +, -...) of every symbol in your symbol "
                           "library, change them, or confirm the ones guessed from a drawing.")
-        self.b_tpls.grid(row=0, column=1, padx=2, pady=1, sticky="ew")
+        self.b_tpls.grid(row=0, column=2, padx=2, pady=1, sticky="ew")
         self.b_check = tip(ttk.Button(small, text="Check library", command=self.check_library),
                            "Check every part already in the destination library: each symbol pin must land on "
                            "the right footprint pad. Read-only, nothing is changed.")
-        self.b_check.grid(row=1, column=1, padx=2, pady=1, sticky="ew")
+        self.b_check.grid(row=0, column=3, padx=2, pady=1, sticky="ew")
         self.b_bak = tip(ttk.Button(small, text="Open backups", command=self.open_backups),
                          "Open the folder with the automatic backups taken before every merge "
                          "(<starting folder>\\_library_backups). To undo a merge, close the libraries in "
                          "Altium and copy the two files of a backup back into the destination folder.")
-        self.b_bak.grid(row=0, column=2, padx=2, pady=1, sticky="ew")
+        self.b_bak.grid(row=0, column=4, padx=2, pady=1, sticky="ew")
+        self.b_del = tip(ttk.Button(small, text="🗑 Delete part...", command=self.delete_selected),
+                         "Delete the selected part from the starting folder (the zip goes to the Recycle Bin, or "
+                         "the part is taken out of it if the zip holds other parts) and/or from the destination "
+                         "library (with its footprint, if no other part uses it). You choose and confirm first.")
+        self.b_del.grid(row=0, column=5, padx=2, pady=1, sticky="ew")
 
         self.lbl = ttk.Label(frm, text="Close the destination libraries in Altium before merging.",
                              foreground="#a05000", font=("Segoe UI", 9, "bold"))
-        self.lbl.grid(row=10, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.lbl.grid(row=6, column=0, columnspan=3, sticky="w", pady=(6, 0))
 
-        cols = ("status", "name", "desc", "symbol", "source", "footprints", "keep")
+        cols = ("status", "name", "package", "desc", "symbol", "source", "footprints", "keep")
         self.tv = ttk.Treeview(frm, columns=cols, show="headings", height=10 if sh_ > 800 else 5,
                                selectmode="browse")
-        for c, w, t in (("status", 75, "Status"), ("name", 160, "Name in library"),
+        for c, w, t in (("status", 75, "Status"), ("name", 160, "Name in library"), ("package", 95, "Package"),
                         ("desc", 320, "Description"), ("symbol", 230, "Symbol"), ("source", 140, "Source"),
                         ("footprints", 45, "# FPs"), ("keep", 210, "Footprint kept / note")):
             self.tv.heading(c, text=t)
@@ -273,15 +374,20 @@ class App(tk.Tk):
         self.tv.tag_configure("new", foreground="#0b5d1e")
         self.tv.tag_configure("dup", foreground="gray")
         self.tv.tag_configure("err", foreground="red")
-        self.tv.grid(row=8, column=0, columnspan=3, sticky="nsew")
+        self.tv.grid(row=4, column=0, columnspan=3, sticky="nsew")
         sb = ttk.Scrollbar(frm, orient="vertical", command=self.tv.yview)
-        sb.grid(row=8, column=3, sticky="ns")
-        self.tv.configure(yscrollcommand=sb.set)
+        sb.grid(row=4, column=3, sticky="ns")
+        self.tv.configure(yscrollcommand=lambda a, b: (sb.set(a, b), self._place_pkg_badges()))
         self.tv.bind("<Double-1>", lambda e: self.edit_selected(self.tv.identify_row(e.y)))
-        frm.rowconfigure(8, weight=3)
+        # ttk.Treeview cannot colour a single cell, so the package is drawn as a label on top of its cell;
+        # it keeps its colour on greyed-out (duplicate) rows too
+        self._pkg_badges = {}
+        self.tv.bind("<Configure>", lambda e: self.after_idle(self._place_pkg_badges), add="+")
+        self.tv.bind("<ButtonRelease-1>", lambda e: self.after_idle(self._place_pkg_badges), add="+")
+        frm.rowconfigure(4, weight=3)
 
         self.log = tk.Text(frm, height=9 if sh_ > 800 else 6, wrap="word", font=("Consolas", 9))
-        self.log.grid(row=9, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
+        self.log.grid(row=5, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
         self.log.tag_configure("ok", foreground="#ffffff", background="#1e8a3c", font=("Consolas", 10, "bold"),
                                spacing1=4, spacing3=4)
         self.log.tag_configure("err", foreground="#ffffff", background="#c0392b", font=("Consolas", 10, "bold"),
@@ -289,10 +395,141 @@ class App(tk.Tk):
         self.log.tag_configure("bad", foreground="#c0392b")
         self.log.tag_configure("warn", foreground="#b05000")
         self.log.tag_configure("good", foreground="#1e8a3c")
-        frm.rowconfigure(9, weight=2)
+        frm.rowconfigure(5, weight=2)
 
         if self.v_dst.get():
             self._fill_dest_libs()
+        self._show_where()
+        if not (os.path.isdir(self.v_src.get()) and os.path.isdir(self.v_dst.get())):
+            self.nb.select(self.tab_settings)        # first start: folders to choose
+        self._start_watch()
+        self.after(WATCH_MS, self._watch_tick)
+
+    def _show_where(self):
+        def short(path):
+            parts = os.path.normpath(path).split(os.sep) if path else []
+            return ("…\\" if len(parts) > 2 else "") + "\\".join(parts[-2:]) if parts else ""
+        src = short(self.v_src.get().strip()) or "(not set)"
+        dst = short(self.v_dst.get().strip())
+        libs = " + ".join(x for x in (self.v_sch.get(), self.v_pcb.get()) if x) or "(no libraries)"
+        board = os.path.basename(self.v_board.get().strip()) if self.v_layers.get() and self.v_board.get().strip() \
+            else "off"
+        self.lbl_where["text"] = "From %s  →  %s in %s  ·  layers: %s" % (
+            src, libs, dst or "(not set)", board)
+
+    # ---------------- find a part / auto-import from Downloads ----------------
+    def _reset_provider(self):
+        self._next_provider = 0
+        self.b_next["text"] = "Next provider ›"
+
+    def find_part(self, provider=None):
+        mpn = self.v_mpn.get().strip()
+        if not mpn:
+            messagebox.showinfo("Library Merger", "Type a manufacturer part number first.")
+            return
+        provider = provider or self.providers[0]
+        fx.open_search(provider, mpn)
+        self._next_provider = self.providers.index(provider) + 1
+        self.say("Opened %s for %s - download the Altium files there." % (provider, mpn))
+        self._show_next()
+
+    def find_next(self):
+        if self._next_provider >= len(self.providers):
+            self.say("⚠ %s: no more providers in the list (%s)." % (self.v_mpn.get().strip(),
+                                                                   " › ".join(self.providers)))
+            return
+        self.find_part(self.providers[self._next_provider])
+
+    def _show_next(self):
+        n = self._next_provider
+        self.b_next["text"] = ("Next: %s ›" % self.providers[n]) if n < len(self.providers) else "No more providers"
+
+    def _browse_dl(self):
+        self._browse(self.v_dl)
+        self._save()
+        self._start_watch()
+
+    def _toggle_watch(self):
+        self._save()
+        self._start_watch()
+
+    def _start_watch(self):
+        d = self.v_dl.get().strip()
+        if self.v_watch.get() and os.path.isdir(d):
+            if self._watcher is None or os.path.normcase(self._watcher.folder) != os.path.normcase(d):
+                self._watcher = fx.Watcher(d)
+                self.say("Watching %s for downloaded part zips." % d)
+        else:
+            if self.v_watch.get() and d:
+                self.say("! Downloads folder not found: " + d)
+            self._watcher = None
+
+    def _watch_tick(self):
+        try:    # started again from Altium while open: come to the front, take over its project
+            req = la.take_request()
+            if req is not None:
+                self.deiconify()
+                self.lift()
+                self.attributes("-topmost", True)
+                self.after(300, lambda: self.attributes("-topmost", False))
+                self.focus_force()
+                if req:
+                    self.open_project(req)
+        except Exception:  # noqa
+            pass
+        try:
+            if self._watcher is not None:
+                if os.path.normcase(self._watcher.folder) != os.path.normcase(self.v_dl.get().strip()):
+                    self._start_watch()      # folder typed by hand
+                if self._watcher is not None:
+                    for path in self._watcher.poll():
+                        self._import(path)
+        except Exception:  # noqa  (never let the watcher die)
+            self.say("! auto-import: " + traceback.format_exc().strip().splitlines()[-1])
+        self.after(WATCH_MS, self._watch_tick)
+
+    def _import(self, path):
+        name = os.path.basename(path)
+        zc = fx.ZipCheck(path)
+        mpn = fx.norm_mpn(self.v_mpn.get())
+        if zc.error or not zc.is_cad:
+            if mpn and mpn in fx.norm_mpn(name):
+                self.say("⚠ %s: not a CAD library zip - left in Downloads." % name)
+            return                      # any other zip is none of our business
+        if not zc.complete:
+            nxt = self._next_provider
+            hint = (" Try the next provider: %s (button 'Next')." % self.providers[nxt]) if (
+                mpn and nxt < len(self.providers)) else ""
+            self.say("⚠ %s: %s - left in Downloads.%s" % (name, zc.missing(), hint))
+            return
+        src = self.v_src.get().strip()
+        if not os.path.isdir(src):
+            self.say("⚠ %s has a symbol and footprint, but the starting folder is not set - left in Downloads."
+                     % name)
+            return
+        target, note = fx.move_into(path, src)
+        if target is None:
+            self.say("%s: %s - left in Downloads." % (name, note))
+            return
+        self.say("✓ Imported %s from Downloads (%d part(s))." % (os.path.basename(target), len(zc.pairs)))
+        if self._scan_job:
+            self.after_cancel(self._scan_job)
+        self._scan_job = self.after(1500, self._auto_scan)   # several zips at once -> one scan
+
+    def _auto_scan(self):
+        self._scan_job = None
+        if str(self.b_scan["state"]) == "disabled":           # a scan or merge is running
+            self._scan_job = self.after(2000, self._auto_scan)
+            return
+        if any(isinstance(w, tk.Toplevel) for w in self.winfo_children()):
+            self.say(">>> New parts imported - click ① Scan when you have closed the open window.")
+            return
+        try:
+            self._paths()
+        except Exception as e:  # noqa
+            self.say(">>> New parts imported, not scanned: %s" % e)
+            return
+        self.scan(clear_log=False)
 
     def backup_dir(self):
         """backups always go to <starting folder>\\_library_backups (an older custom setting is still honoured)"""
@@ -320,7 +557,9 @@ class App(tk.Tk):
     def _save(self):
         d = {"source": self.v_src.get(), "dest": self.v_dst.get(), "schlib": self.v_sch.get(),
              "pcblib": self.v_pcb.get(), "backup": self.v_bak.get(), "pref": self._pref_key(),
-             "auto_clean": self.v_auto.get(), "templates": self.v_tpl.get(), "use_templates": self.v_swap.get()}
+             "auto_clean": self.v_auto.get(), "templates": self.v_tpl.get(), "use_templates": self.v_swap.get(),
+             "board": self.v_board.get(), "fix_layers": self.v_layers.get(),
+             "downloads": self.v_dl.get(), "watch_downloads": self.v_watch.get(), "providers": self.providers}
         try:
             with open(SETTINGS, "w", encoding="utf-8") as f:
                 json.dump(d, f, indent=1)
@@ -396,9 +635,120 @@ class App(tk.Tk):
             self.say("ERROR:\n" + traceback.format_exc())
             self.say("✖ LIBRARY CHECK FAILED (%s)" % self._now(), "err")
 
+    def open_project(self, prj):
+        """use the libraries and the board of an Altium project (.PrjPcb) - from the Altium toolbar button"""
+        try:
+            folder, sch, pcb, board = la.project_libs(prj)
+        except Exception as e:  # noqa
+            self.say("! Altium project %s: %s" % (prj, e))
+            return
+        self.v_dst.set(folder)
+        self._fill_dest_libs()
+        if sch in self.cb_sch["values"]:
+            self.v_sch.set(sch)
+        if pcb in self.cb_pcb["values"]:
+            self.v_pcb.set(pcb)
+        if board:
+            self.v_board.set(board)
+        self._save()
+        self.nb.select(0)
+        self.say("Altium project: %s  ->  %s + %s%s" % (os.path.basename(prj), sch or "-", pcb or "-",
+                                                         ", board " + os.path.basename(board) if board else ""))
+
     def _browse_dest(self):
         self._browse(self.v_dst)
         self._fill_dest_libs()
+
+    def _browse_board(self):
+        f = filedialog.askopenfilename(filetypes=[("Altium PCB", "*.PcbDoc")],
+                                       initialdir=os.path.dirname(self.v_board.get()) or self.v_dst.get() or None)
+        if f:
+            self.v_board.set(os.path.normpath(f))
+            self._save()
+
+    def _std(self, log=True):
+        """the board's layer standard, or None (layers then handled the old way)"""
+        if not self.v_layers.get():
+            return None
+        b = self.v_board.get().strip()
+        if not b and os.path.isdir(self.v_dst.get()):
+            b = lay.find_board(self.v_dst.get())
+            if b:
+                self.v_board.set(b)
+                self._save()
+        if not b or not os.path.isfile(b):
+            if log:
+                self.say("! no board (.PcbDoc) set - mechanical layers are not changed")
+            return None
+        key = (b, os.path.getmtime(b))
+        if self._std_cache[0] != key:
+            try:
+                self._std_cache = (key, lay.Standard(b))
+            except Exception as e:  # noqa
+                self.say("! could not read the board's layers: %s" % e)
+                return None
+        return self._std_cache[1]
+
+    def fix_layers(self):
+        try:
+            src, sp, pp = self._paths()
+        except Exception as e:  # noqa
+            messagebox.showerror("Library Merger", str(e))
+            return
+        if not self.v_layers.get():
+            self.v_layers.set(True)
+        std = self._std()
+        if std is None:
+            messagebox.showerror("Library Merger", "Choose your board (.PcbDoc) first - its layers are the standard.")
+            return
+        self.say("")
+        self.say("Layer standard: %s" % std.path)
+        try:
+            pcb = core.PcbLib(core.read_tree(pp))
+            # a footprint's layers are read from the download it came from, when it is still in the starting folder
+            origin = {}
+            sources = core.find_sources(src, (sp, pp), log=lambda m: None)
+            for s in sources:
+                if s.pcb is not None:
+                    for n in s.pcb.names():
+                        origin.setdefault(n.upper(), (lay.kv_of(s.pcb.hdr), s.label))
+            own = (lay.kv_of(pcb.hdr), None)
+            lines = []
+            n = lay.fix_library(pcb, std, lambda name: origin.get(name.upper(), own), log=lines.append)
+            n3d = stp.add_missing(pcb, sources, std, log=lines.append)
+        except Exception:  # noqa
+            self.say("ERROR:\n" + traceback.format_exc())
+            return
+        for l in lines:
+            self.say(l)
+        if n3d:
+            self.say("%d footprint(s) get the 3D model that came as a separate STEP file with their download."
+                     % n3d)
+        if not n and not n3d:
+            self.say("✔ LAYERS ALREADY MATCH YOUR BOARD (%s) - only the layer names/kinds of the library would be "
+                     "set" % self._now(), "ok")
+        if not messagebox.askokcancel(
+                "Library Merger", "%d footprint(s) in %s get new mechanical layers and %d get a 3D model (details "
+                "in the log), and the library gets your board's layer names and kinds.\n\nA backup is taken first. "
+                "Close the library in Altium now.\n\nApply?" % (n, os.path.basename(pp), n3d)):
+            self.say("Nothing changed.")
+            return
+        try:
+            for p in (sp, pp):
+                with open(p, "r+b"):
+                    pass
+        except OSError:
+            messagebox.showerror("Library Merger", "Cannot write the libraries - are they open in Altium?")
+            return
+        try:
+            dsch = core.SchLib(core.read_tree(sp))
+            dsch.added = []
+            core.write_with_backup(dsch, pcb, sp, pp, self.backup_dir(), log=self.say)
+            self.say("✔ LAYERS FIXED (%s) - %d footprint(s) changed, %d 3D model(s) added. In Altium: reopen "
+                     "the library without saving the old one." % (self._now(), n, n3d), "ok")
+        except Exception:  # noqa
+            self.say("ERROR - see above:\n" + traceback.format_exc())
+            self.say("✖ FIX LAYERS FAILED (%s)" % self._now(), "err")
 
     def _fill_dest_libs(self):
         d = self.v_dst.get()
@@ -430,7 +780,7 @@ class App(tk.Tk):
 
     def _busy(self, on):
         st = "disabled" if on else "normal"
-        for b in (self.b_scan, self.b_edit, self.b_var, self.b_rmv, self.b_tpls, self.b_check):
+        for b in (self.b_scan, self.b_edit, self.b_var, self.b_rmv, self.b_tpls, self.b_check, self.b_del, self.b_lay):
             b["state"] = st
         self.b_merge["state"] = "disabled" if on or not any(i.status == "new" for i in self.items) else "normal"
         self.config(cursor="watch" if on else "")
@@ -465,7 +815,8 @@ class App(tk.Tk):
     def _refresh(self):
         sel = self.tv.selection()
         self.tv.delete(*self.tv.get_children())
-        for n, it in enumerate(self.items):
+        # new parts on top (display only: self.items keeps its order, which duplicate detection relies on)
+        for n, it in sorted(enumerate(self.items), key=lambda x: x[1].status != "new"):
             tag = {"duplicate": "dup", "error": "err", "new": "new"}.get(it.status, "")
             note = it.reason if it.status != "new" else (it.keep or "-")
             if it.status == "new" and it.reason:
@@ -474,14 +825,41 @@ class App(tk.Tk):
             if it.edit and it.edit.touched:
                 name = "✎ " + name
             sym = it.swap.summary() if it.swap else ("downloaded symbol" if self.tlib is None else "-")
+            pkg = (it.edit.package if it.edit else (it.analysis.package if it.analysis else "")) or ""
             self.tv.insert("", "end", iid=str(n), tags=(tag,), values=(
-                it.status, name, it.new_desc, sym, it.src.label, len(it.footprints), note))
+                it.status, name, pkg, it.new_desc, sym, it.src.label, len(it.footprints), note))
         if sel and self.tv.exists(sel[0]):
             self.tv.selection_set(sel[0])
+        self.after_idle(self._place_pkg_badges)
         new = sum(i.status == "new" for i in self.items)
         self.lbl["text"] = "%d new, %d already in library, %d errors   -  double-click a row to edit" % (
             new, sum(i.status == "duplicate" for i in self.items), sum(i.status == "error" for i in self.items))
         self.b_merge["state"] = "normal" if new else "disabled"
+
+    def _place_pkg_badges(self):
+        """draw each visible row's package as a highlighted label over its 'Package' cell"""
+        seen = set()
+        for iid in self.tv.get_children():
+            pkg = self.tv.set(iid, "package")
+            box = self.tv.bbox(iid, "package") if pkg else ""
+            if not box or box[1] + box[3] > self.tv.winfo_height():  # row scrolled away / cut off at the bottom
+                continue
+            x, y, w, h = box
+            lb = self._pkg_badges.get(iid)
+            if lb is None:
+                lb = tk.Label(self.tv, bg="#fff1a8", fg="#5a3d00", font=("Segoe UI", 9, "bold"),
+                              anchor="w", padx=4, bd=0)
+                lb.bind("<Button-1>", lambda e, i=iid: self.tv.selection_set(i))
+                lb.bind("<Double-1>", lambda e, i=iid: self.edit_selected(i))
+                self._pkg_badges[iid] = lb
+            lb["text"] = pkg
+            lb.place(x=x + 1, y=y + 2, width=w - 2, height=h - 4)
+            seen.add(iid)
+        for iid in list(self._pkg_badges):
+            if iid not in seen:
+                self._pkg_badges[iid].place_forget()
+                if not self.tv.exists(iid):
+                    self._pkg_badges.pop(iid).destroy()
 
     def _apply_pref(self):
         p = self._pref_key()
@@ -528,6 +906,20 @@ class App(tk.Tk):
             x.variant = i
         self._changed()
 
+    # ---------------- delete ----------------
+    def delete_selected(self):
+        n, it = self._selected()
+        if it is None:
+            messagebox.showinfo("Library Merger", "Select a part first.")
+            return
+        if it.variant:
+            messagebox.showinfo("Library Merger", "This row is a variant copy, not a file - use 'Remove variant'.")
+            return
+        if self.scanned_src != self.v_src.get().strip():
+            messagebox.showerror("Library Merger", "The starting folder changed - scan again first.")
+            return
+        DeleteDialog(self, it)
+
     # ---------------- edit dialog ----------------
     def edit_selected(self, iid=None):
         n, it = self._selected(iid)
@@ -538,6 +930,107 @@ class App(tk.Tk):
             messagebox.showerror("Library Merger", "This part could not be analysed.")
             return
         EditDialog(self, it)
+
+
+class DeleteDialog(tk.Toplevel):
+    """choose where to delete the selected part from, see exactly what goes, confirm"""
+    def __init__(self, app, it):
+        super().__init__(app)
+        self.app, self.it = app, it
+        self.title("Delete part - " + it.new_libref)
+        self.transient(app)
+        self.grab_set()
+        self.resizable(False, False)
+        f = ttk.Frame(self, padding=14)
+        f.pack(fill="both", expand=True)
+        src = it.src
+        others = [x for x in app.items if x.src is src and x.libref != it.libref and not x.variant]
+        variants = [x for x in app.items if x.src is src and x.libref == it.libref and x.variant]
+        if src.kind == "zip":
+            only = len(src.sch.librefs()) == 1
+            whole = only and not [x for x in app.items if x.src is not src and x.src.path == src.path]
+            what = ("move %s to the Recycle Bin" % os.path.basename(src.path) if whole else
+                    "take it out of %s (the other %d part(s) in it stay; the old zip goes to the Recycle Bin)"
+                    % (os.path.basename(src.path), len(others)) if not only else
+                    "take its library out of %s (other libraries in the zip stay)" % os.path.basename(src.path))
+        else:
+            what = ("move %s%s to the Recycle Bin" % (src.sch_member, (" + " + src.pcb_member) if src.pcb_member
+                                                     else "") if len(src.sch.librefs()) == 1 else
+                    "take it out of %s (the other parts stay; the old file goes to the Recycle Bin)" % src.sch_member)
+        if variants:
+            what += "; its %d variant(s) go too" % len(variants)
+        self.v_src = tk.BooleanVar(value=True)
+        ttk.Checkbutton(f, text="From the starting folder", variable=self.v_src).grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text=what, foreground="gray", wraplength=560).grid(row=1, column=0, sticky="w", padx=22)
+
+        self.v_dst = tk.BooleanVar(value=it.dest_ref is not None)
+        cb = ttk.Checkbutton(f, text="From the destination library", variable=self.v_dst)
+        cb.grid(row=2, column=0, sticky="w", pady=(12, 0))
+        if it.dest_ref is None:
+            cb.state(["disabled"])
+            dtext = "not in the destination library"
+        else:
+            try:   # dry run on copies: shows exactly what would be removed
+                s2 = core.SchLib(copy.deepcopy(app.dsch.tree))
+                p2 = core.PcbLib(copy.deepcopy(app.dpcb.tree))
+                dtext = "remove " + "; ".join(dl.delete_part(s2, p2, it.dest_ref)) + \
+                    "\nfrom %s / %s. A backup is taken first." % (app.v_sch.get(), app.v_pcb.get())
+            except Exception as e:  # noqa
+                dtext = "cannot be removed: %s" % e
+                self.v_dst.set(False)
+                cb.state(["disabled"])
+        ttk.Label(f, text=dtext, foreground="gray", wraplength=560, justify="left").grid(
+            row=3, column=0, sticky="w", padx=22)
+        ttk.Label(f, text="Close the libraries in Altium first, and reopen them afterwards without saving.",
+                  foreground="#a05000").grid(row=4, column=0, sticky="w", pady=(12, 0))
+        bf = ttk.Frame(f)
+        bf.grid(row=5, column=0, sticky="e", pady=(14, 0))
+        ttk.Button(bf, text="Cancel", command=self.destroy).pack(side="right", padx=4)
+        ttk.Button(bf, text="Delete", command=self.ok).pack(side="right", padx=4)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def ok(self):
+        do_src, do_dst = self.v_src.get(), self.v_dst.get()
+        if not (do_src or do_dst):
+            self.destroy()
+            return
+        app, it = self.app, self.it
+        try:
+            _, sp, pp = app._paths()
+        except Exception as e:  # noqa
+            messagebox.showerror("Library Merger", str(e), parent=self)
+            return
+        if do_dst:
+            for p in (sp, pp):
+                try:
+                    with open(p, "r+b"):
+                        pass
+                except OSError:
+                    messagebox.showerror("Library Merger", "Cannot write %s - is it open in Altium?" % p, parent=self)
+                    return
+        self.destroy()
+        app._busy(True)
+        bak = app.backup_dir()
+
+        def work():
+            ok = True
+            try:
+                app.say("")
+                if do_dst:
+                    dsch = core.SchLib(core.read_tree(sp))      # fresh from disk, not the scanned copy
+                    dpcb = core.PcbLib(core.read_tree(pp))
+                    done = dl.delete_part(dsch, dpcb, it.dest_ref)
+                    core.write_with_backup(dsch, dpcb, sp, pp, bak, log=app.say)
+                    app.say("✓ Destination library: removed " + "; ".join(done))
+                if do_src:
+                    app.say("✓ Starting folder: " + dl.delete_from_source(it.src, it.libref))
+            except Exception:  # noqa
+                ok = False
+                app.say("ERROR:\n" + traceback.format_exc())
+            app.say(("✔ DELETED %s (%s)" if ok else "✖ DELETE FAILED for %s (%s) - see the messages above")
+                    % (it.new_libref, app._now()), "ok" if ok else "err")
+            app.after(0, lambda: (app._busy(False), app.scan(clear_log=False)))
+        threading.Thread(target=work, daemon=True).start()
 
 
 class EditDialog(tk.Toplevel):
@@ -993,14 +1486,17 @@ class TemplatesDialog(tk.Toplevel):
         self.destroy()
 
 
-def _scan(self):
+def _scan(self, clear_log=True):
     try:
         src, sp, pp = self._paths()
     except Exception as e:  # noqa
         messagebox.showerror("Library Merger", str(e))
         return
     self._save()
-    self.log.delete("1.0", "end")
+    if clear_log:
+        self.log.delete("1.0", "end")
+    else:
+        self.say("")
     self.items = []
     self._busy(True)
     pref, auto = self._pref_key(), self.v_auto.get()
@@ -1076,6 +1572,7 @@ def _merge(self):
     bak = self.backup_dir()
     self._busy(True)
     state, pref, auto, tlib = self._state(), self._pref_key(), self.v_auto.get(), self.tlib
+    std = self._std()
     try:
         core.save_edits(src, self.items)
     except Exception:  # noqa
@@ -1087,7 +1584,7 @@ def _merge(self):
             fresh, dsch, dpcb = core.plan(src, sp, pp, pref, log=lambda m: None, auto_clean=auto, saved=state,
                                           tlib=tlib)
             self.say("Merging ...")
-            c, f, m = core.apply(fresh, dsch, dpcb, log=self.say, tlib=tlib)
+            c, f, m = core.apply(fresh, dsch, dpcb, log=self.say, tlib=tlib, std=std)
             core.write_with_backup(dsch, dpcb, sp, pp, bak, log=self.say)
             self.say("Done: %d component(s), %d footprint(s), %d 3D model(s) added." % (c, f, m))
             self.say("In Altium: close the libraries WITHOUT saving, reopen them, check the new parts, then save.")
@@ -1112,4 +1609,16 @@ if __name__ == "__main__":
         ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LibraryMerger.App")
     except Exception:  # noqa
         pass
-    App().mainloop()
+    prj = la.project_arg(sys.argv[1:])
+    if not la.first_instance():          # already open: hand the project over, the window comes to the front
+        la.send_request(prj or "")
+        sys.exit(0)
+    la.take_request()                    # stale request of an earlier session
+    try:
+        la.write_altium_script()         # the Altium toolbar script points to this tool
+    except Exception:  # noqa
+        pass
+    app = App()
+    if prj:
+        app.after(400, lambda: app.open_project(prj))
+    app.mainloop()

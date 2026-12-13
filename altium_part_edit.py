@@ -218,7 +218,7 @@ TYPES = [("Zener Diode", r"zener"), ("TVS Diode", r"\btvs\b|transient voltage"),
          ("Schottky Diode", r"schottky|\bsky\.? rect"),
          ("LED", r"\bled\b"), ("Diode", r"diode|rectifier|\brect\b"), ("MOSFET", r"mosfet"),
          ("Transistor", r"transistor|\bbjt\b|\bigbt\b"), ("Resistor", r"resistor"), ("Capacitor", r"capacitor"),
-         ("Transformer", r"transformer"), ("Inductor", r"inductor"), ("Ferrite Bead", r"ferrite"), ("Crystal", r"crystal|resonator"),
+         ("Transformer", r"transformer"), ("Inductor", r"inductor|choke"), ("Ferrite Bead", r"ferrite bead|\bbead\b"), ("Crystal", r"crystal|resonator"),
          ("Fuse", r"\bfuse\b"), ("Connector", r"connector|header|terminal block"),
          ("Voltage Regulator", r"regulator|\bldo\b"), ("Op-Amp", r"op.?amp|operational amplifier"),
          ("MPPT Controller", r"mppt"), ("Gate Driver", r"gate driver"), ("Microcontroller", r"microcontroller|\bmcu\b"),
@@ -282,9 +282,120 @@ def find_manufacturer(text):
     return ""
 
 
+# part-number patterns of the manufacturers (first match wins; only used when no name is found in the part).
+# Multi-sourced generic numbers (LM317, BAT54, SMBJ..., 1N4148...) are deliberately not listed.
+MFR_MPN = [
+    (r"-(G3|E3|M3|HE3|GS08|GS18)(\b|_|/)", "Vishay"),                       # Vishay finish suffixes
+    (r"^(CRCW|TNPW|IHLP|SIR\d|SIS\d|SQJ|SQS|SUD\d|VS-|SI\d{4}[A-Z]{0,3}-T1)", "Vishay"),
+    (r"^(LTC?|LTM|ADP|ADUM|ADM|ADR|ADA|AD\d|ADL|HMC|MAX\d|DS\d{4}|LT\d)", "Analog Devices"),
+    (r"^(TPS|TLV|OPA|INA\d|UCC|BQ\d|DRV\d|TCAN|ISO\d{4}|CSD\d|LMR\d|LMZ|LMG\d|MSP430|SN74|SN65|TMS320|"
+     r"AMC\d|TMP\d|ADS\d{4}|DAC\d|LMV\d|LMH\d|TLC\d|THS\d)", "Texas Instruments"),
+    (r"^(STM32|STM8|STP\d|STD\d|STL\d|STB\d|STF\d|STW\d|L78|L79|VIPER|LSM\d|LIS\d|STGAP|STSPIN|LD39|LDK)",
+     "STMicroelectronics"),
+    (r"^(IRF|IRL|IRS\d|IR\d{4}|IPB|IPD|IPP|IPW|IPT|IPA\d|IPL|IAUC|BSC\d|BSZ|TLE\d|TLF|XMC\d|1ED|2ED|IKW|IGW|"
+     r"BTS\d|BTN\d|CY8C|CY7C|IMW|IMZ)", "Infineon Technologies"),
+    (r"^(NCP\d|NCV\d|NTD\d|NTMFS|NVMFS|NTB|NVD|FDMS|FDD\d|FDB\d|FQP|FAN\d|MC33\d|MC34\d|NSR\d|NUP\d|NIS\d)",
+     "Onsemi"),
+    (r"^(LPC\d|S32K|TJA\d|MK[LV]?\d|MC9S|MIMX|PCA9|PCF\d|PCAL)", "NXP"),
+    (r"^(EPC\d{4})", "EPC"),
+    (r"^(XAL|XEL|XGL|XFL|XPL|LPS\d|MSS\d|LPD\d|DO\d{4}|SER\d|MSD\d|PFL\d|SLC\d|YA\d{4}|ZA\d{4}|PA\d{4}|POE\d|"
+     r"LPR\d|ML\d{3}PY|0402HP|0603HP|0805HP)", "Coilcraft"),
+    (r"^(7\d{8,9}|8\d{11}|6\d{11}|1801\d{7}[A-Z]?)$", "Würth Elektronik"),      # numeric Würth order codes
+    (r"^(\d-\d{6,7}-\d|\d{6,7}-\d)$", "TE Connectivity"),                        # 1-2834011-5, 282836-2
+    (r"^(MSTB|MKDS|FRONT-MSTB|PTSM|SPT\s|FK-MC|MC\s?1,5|PT\s?1,5)", "Phoenix Contact"),
+    (r"^\d{2}_(SMA|SMB|MMCX|MCX|QMA|SMP|N)_", "Huber+Suhner"),
+    (r"^(C\d{4}X[5-8][RST]|CGA\d|CGJ\d|MLF\d|VLS\d|SPM\d|B\d{5}[A-Z]|ACM\d|CLF\d|NTCG|MPZ\d|MMZ\d|TFM\d)", "TDK"),
+    (r"^(GRM\d|GCM\d|GJM\d|GCJ\d|LQM\d|LQH\d|LQW\d|BLM\d|DFE\d|NFM\d|NCP15)", "Murata"),
+    (r"^(RC\d{4}[FJ]R|RT\d{4}[BDF]R|CC\d{4}[KMJ]R|AC\d{4}[FJ]R)", "Yageo"),
+    (r"^(CL\d{2}[A-C]\d)", "Samsung"),
+    (r"^(ERJ-?|ECA-?|EEE-?|EEU-?|ERA-?|ETQ-?|EEH-?)", "Panasonic"),
+    (r"^(SRR\d|SRN\d|SRP\d|SRU\d|PEC\d|CDSOT|TBU-|SM712)", "Bourns"),
+    (r"^(PIC\d|ATMEGA|ATTINY|ATSAM|MCP\d|LAN\d{4}|KSZ\d|DSPIC)", "Microchip"),
+    (r"^(DMN\d|DMP\d|DMG\d|SBR\d|PAM\d|AP\d{4}|AZ\d{4}|DMT\d)", "Diodes Incorporated"),
+    (r"^(PSMN|BUK\d|PMV\d|PMEG|PESD|74LVC|74HC|74AHC)", "Nexperia"),
+    (r"^(BD\d{4,}|BM\d{4}|SCT\d|RGT\d|MCR\d{2}|ESR\d{2}|RB\d{3}|RSX\d|RFN\d)", "Rohm"),
+    (r"^(TPH\d|TPN\d|TK\d|SSM\d|TC7|TLP\d|TPW\d)", "Toshiba"),
+    (r"^(ISL\d|RAA\d|R5F|R7F|HIP\d)", "Renesas"),
+    (r"^(MP\d{4}|MPQ\d|MPM\d)", "Monolithic Power"),
+    (r"^(C3M\d|C2M\d|CAB\d|CPM\d|E3M\d)", "Wolfspeed"),
+    (r"^(ACS\d{3}|A\d{4}[A-Z]{3})", "Allegro"),
+    (r"^(CP210|EFM32|EFR32|SI86\d|SI82\d|SI88\d)", "Silicon Labs"),
+    (r"^(LTST-|LTL-)", "Lite-On"),
+    (r"^(S\d+B-|B\d+B-|SM\d+B-|BM\d+B-)", "JST"),
+]
+
+
+def manufacturer_from_mpn(mpn):
+    m = (mpn or "").strip().upper()
+    for rx, name in MFR_MPN:
+        if re.search(rx, m):
+            return name
+    return ""
+
+
+# package codes inside part numbers (Analog Devices/Linear: LT8301ES5#..., TI: TPS62130RGTR)
+_ADI_PKG = {"S5": "TSOT-23-5", "TS5": "TSOT-23-5", "S6": "TSOT-23-6", "TS6": "TSOT-23-6", "S8": "SOIC-8",
+            "MS8": "MSOP-8", "MS8E": "MSOP-8-EP", "MS": "MSOP-10", "MSE": "MSOP-EP", "MS10": "MSOP-10",
+            "DD": "DFN", "DDB": "DFN", "DC": "DFN", "DCB": "DFN", "UF": "QFN", "UD": "QFN", "UDC": "QFN",
+            "UH": "QFN", "FE": "TSSOP-EP", "GN": "SSOP", "SW": "SOIC-W", "V": "LQFN", "Y": "BGA", "DE": "DFN"}
+_TI_PKG = {"DBV": "SOT-23", "DCK": "SC-70", "DGK": "VSSOP-8", "DGS": "VSSOP-10", "DRL": "SOT-563",
+           "DDC": "SOT-23-THIN", "DRV": "WSON-6", "DSG": "WSON-8", "PW": "TSSOP", "PWP": "HTSSOP", "DGN": "HVSSOP",
+           "DDA": "SO-PowerPAD", "RGT": "VQFN-16", "RGW": "VQFN-20", "RTE": "WQFN-16", "RGE": "VQFN-24",
+           "RHB": "VQFN-32", "DW": "SOIC-W", "DBZ": "SOT-23", "DYY": "SOT-23-THIN", "YZF": "DSBGA", "DRC": "VSON-10"}
+
+
+def package_from_mpn(mpn, manufacturer=""):
+    m = (mpn or "").strip().upper()
+    if manufacturer == "Analog Devices" or re.match(r"^LT[CM]?\d", m):
+        # letters after the number = grade/options + package code: LT8301JS5, LTC3588EMSE-1, LTC6655BHMS8
+        g = re.match(r"^LT[CM]?\d{3,4}(?:-\d+)?([A-Z]+\d{0,2}E?)", m)
+        if g:
+            block = g.group(1)
+            for i in range(len(block)):
+                if block[i:] in _ADI_PKG:
+                    return _ADI_PKG[block[i:]]
+    if manufacturer == "Texas Instruments" or re.match(r"^(TPS|TLV|OPA|INA|UCC|LMR|LMZ|DRV|ISO|TMP|AMC)", m):
+        # package code at the end, optionally followed by the reel letter R/T: TPS62130RGTR, INA240A1PWR
+        tail = re.sub(r"Q1$", "", m)
+        for t in ((tail[:-1],) if tail[-1:] in ("R", "T") else ()) + (tail,):
+            for n in (3, 2):
+                if len(t) > n and t[-n:] in _TI_PKG:
+                    return _TI_PKG[t[-n:]]
+    return ""
+
+
+_IPC_SIZE = {"0603": "0201", "1005": "0402", "1608": "0603", "2012": "0805", "3216": "1206", "3225": "1210",
+             "4532": "1812", "5025": "2010", "6332": "2512"}
+
+
+def package_from_ipc(fp):
+    """IPC-7351 footprint names: SOT95P280X100-5N -> SOT-23-5, RESC1608X55N -> 0603, SOIC127P600X175-8N -> SOIC-8"""
+    f = (fp or "").upper()
+    m = re.search(r"(RES|CAP|IND|LED|DIO|FUS)[CM](\d{4})X", f)
+    if m and m.group(2) in _IPC_SIZE:
+        return _IPC_SIZE[m.group(2)]
+    m = re.search(r"SOT(\d+)P\d+X\d+-(\d+)N?", f)
+    if m:
+        base = {"95": "SOT-23", "65": "SC-70", "50": "SOT-563"}.get(m.group(1), "SOT")
+        return base if m.group(2) == "3" and base == "SOT-23" else "%s-%s" % (base, m.group(2))
+    m = re.search(r"(SOIC|SOP|QFN|DFN|SON|QFP|BGA)(\d+)P(\d+)X(\d+)(?:X\d+)?-(\d+)N?", f)
+    if m:
+        kind, pitch, w, n = m.group(1), m.group(2), int(m.group(3)), int(m.group(5))
+        if kind == "SOP":
+            kind = "TSSOP" if pitch == "65" and w >= 600 else "MSOP" if w < 550 else "SOP"
+        if kind in ("QFN", "DFN", "SON") and n % 2:
+            n -= 1  # odd count = exposed pad included
+        return "%s-%d" % (kind, n)
+    m = re.search(r"SOD(\d{4})X", f)
+    if m:
+        return {"3716": "SOD-123", "3718": "SOD-123", "2513": "SOD-323", "2512": "SOD-323",
+                "1608": "SOD-523", "1006": "SOD-882"}.get(m.group(1), "")
+    return ""
+
+
 # ---------------------------------------------------------------- values written only in the description
 _PFX = r"([pnuµμmkKMGUNP]?)"
-_UNIT = r"(Vrms|VRMS|Vac|VAC|Vdc|VDC|V|A|W|Ω|Ohms?|OHMS?|ohms?|F|H|Hz|HZ|%)(?![A-Za-z])"
+_UNIT = r"(Vrms|VRMS|Vac|VAC|Vdc|VDC|VIN|Vin|V|A|W|Ω|Ohms?|OHMS?|ohms?|F|H|Hz|HZ|%)(?![A-Za-z])"
 _NUM = r"(\d+(?:[.,]\d+)?)"
 _PAIR_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?:\s?" + _NUM + r"\s?" + _PFX + _UNIT)  # 0.168:0.168Ohm
 _VAL_RX = re.compile(r"(?<![\w.:])" + _NUM + r"\s?" + _PFX + _UNIT)                        # 150V, 3A
@@ -319,6 +430,8 @@ def _clean_value(num, pfx, unit):
         unit = "Ω"
     elif u == "hz":
         unit = "Hz"
+    elif u == "vin":
+        unit = "V"
     elif u in ("vrms", "vac", "vdc"):
         unit = "V" + u[1:]
     return num + pfx + unit
@@ -357,7 +470,8 @@ def description_ratings(desc, type_, have_kinds=()):
     for m in _VAL_RX.finditer(text):
         num, pfx, unit = m.groups()
         kind = _unit_kind(unit, type_)
-        add(names.get(kind, KIND_LABEL[kind]), kind, _clean_value(num, pfx, unit))
+        name = "Max Input Voltage" if unit.lower() == "vin" else names.get(kind, KIND_LABEL[kind])
+        add(name, kind, _clean_value(num, pfx, unit))
     return out
 
 
@@ -405,9 +519,12 @@ class Analysis:
         self.manufacturer = canonical_manufacturer(
             next((p[n] for n in MFR_NAMES if p.get(n) not in (None, "", "*")), ""))
         if not self.manufacturer:
-            self.manufacturer = find_manufacturer(" ".join([self.desc] + self.footprints))
+            self.manufacturer = (find_manufacturer(" ".join([self.desc] + self.footprints))
+                                 or manufacturer_from_mpn(self.mpn) or manufacturer_from_mpn(self.comment))
         self.package = (next((p[n] for n in PKG_NAMES if p.get(n) not in (None, "", "*")), "")
                         or description_package(self.desc)
+                        or package_from_mpn(self.mpn, self.manufacturer)
+                        or next((pk for pk in map(package_from_ipc, self.footprints) if pk), "")
                         or next((pk for pk in map(description_package, self.footprints) if pk), ""))
         hay = (self.desc + " " + " ".join(n for _, n, _ in self.params)).lower()
         self.type = next((t for t, rx in TYPES if re.search(rx, hay)), "")
@@ -451,10 +568,15 @@ class PartEdit:
     @classmethod
     def from_dict(cls, an, d):
         e = cls(an)
+        detected = {k: getattr(e, k) for k in ("manufacturer", "package", "type")}
         for k, v in d.items():
             if k == "values":
                 v = {int(a): b for a, b in v.items()}
             setattr(e, k, v)
+        # a field saved empty is filled by today's detection (it may have improved since); filled ones are yours
+        for k, v in detected.items():
+            if not (getattr(e, k) or "").strip() and v:
+                setattr(e, k, v)
         return e
 
 
@@ -581,7 +703,7 @@ def apply_edit(records, an, e):
     if "mfr" not in have and e.manufacturer:
         newp.append(("Manufacturer", e.manufacturer))
     if "mpn" not in have and e.mpn:
-        newp.append(("Manufacturer Part Number", e.mpn))
+        newp.append(("MPN", e.mpn))
     for name, kind, v in e.added:
         if v and name.lower() not in have:
             newp.append((name, normalize(v, "", kind)))
@@ -596,4 +718,31 @@ def apply_edit(records, an, e):
             r = set_field(set_field(set_field(tmpl, b"Name", name), b"Text", val), b"UniqueID", _uid())
             new.append(r)
         recs = insert_records(recs, pos, new)
-    return recs
+    return ace_parameters(recs)
+
+
+def ace_parameters(records):
+    """keep the parameters the way ace_shared_library has them: Comment, MPN, Manufacturer, Value, Package and
+    the ratings (voltage, current, tolerance...). MPN / manufacturer / package aliases get one name each;
+    supplier links, dimensions, temperatures, RoHS, unnamed parameters... are removed."""
+    recs = [[k, t] for k, t in records]
+    canon = [(MPN_NAMES, "MPN"), (MFR_NAMES, "Manufacturer"), (PKG_NAMES, "Package")]
+    seen, remove = set(), set()
+    for i, (k, t) in enumerate(recs):
+        if k != 0 or _rtype(t) != b"41":
+            continue
+        name = (get_field(t, b"Name") or "").strip()
+        n = name.lower()
+        target = next((c for names, c in canon if n in names), None)
+        if target:
+            if target in seen or (get_field(t, b"Text") or "").strip() in ("", "*"):
+                remove.add(i)
+            else:
+                seen.add(target)
+                if name != target:
+                    recs[i][1] = set_field(t, b"Name", target)
+        elif n in ("comment", "value") or (n and classify_param(name, get_field(t, b"Text") or "")):
+            continue
+        else:
+            remove.add(i)
+    return remove_records(recs, remove) if remove else recs
